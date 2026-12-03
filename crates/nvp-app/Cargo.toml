@@ -18,7 +18,7 @@ nvp-ui.workspace = true
 nvp-mcp.workspace = true
 # Crash journal and crash log (crates/nvp-guard).
 nvp-guard.workspace = true
-eframe = { version = "0.36.2", default-features = false }
+eframe = { version = "0.37.0", default-features = false }
 
 [dev-dependencies]
 serde_json = "1"
