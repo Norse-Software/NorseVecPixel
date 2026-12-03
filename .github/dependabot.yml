@@ -1,0 +1,19 @@
+version: 2
+updates:
+  # Keeps the actions used by .github/workflows current (and their SHAs, once pinned).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  # The program's workspace.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  # The plugin SDK (its own workspace and Cargo.lock).
+  - package-ecosystem: cargo
+    directory: /sdk
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

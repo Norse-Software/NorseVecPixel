@@ -1,0 +1,28 @@
+# Runtime image of headless Norse Vecpixel (`norsevecpixel --mcp`, `--run`, `--render`): no window,
+# no display, no GPU. Built by tools/podman/build-headless.sh, which first builds the release binary
+# in the Ubuntu 22.04 build container (tools/podman/Containerfile, glibc 2.35) and then runs
+#
+#   podman build -t norsevecpixel-headless:latest -f Containerfile.headless <staging folder>
+#
+# with the staging folder holding only this file, the binary `norsevecpixel`, `LICENSE` and
+# `THIRD_PARTY_NOTICES.txt`. The binary links
+# libfontconfig, libgcc_s, libm and libc at start; Wayland, X11, xkbcommon and Vulkan are loaded
+# only when a window opens, which never happens here, so no graphical library is installed.
+FROM docker.io/library/ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libfontconfig1 fonts-dejavu-core ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --uid 10001 agent \
+ && mkdir /work && chown agent:agent /work
+
+COPY norsevecpixel /usr/local/bin/norsevecpixel
+# The program's licence and the licence notices of the code it is built from.
+COPY LICENSE THIRD_PARTY_NOTICES.txt /usr/share/doc/norsevecpixel/
+USER agent
+WORKDIR /work
+# MCP on standard input/output, files only in /work. Other modes: pass the flags after the image
+# name (e.g. `--render /work/a.nvp /work/a.png`); they replace these arguments.
+ENTRYPOINT ["/usr/local/bin/norsevecpixel"]
+CMD ["--mcp", "--allow-dir", "/work"]

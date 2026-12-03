@@ -1,0 +1,38 @@
+[package]
+name = "nvp-io"
+description = "Import/export and the native file format."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+nvp-core.workspace = true
+nvp-color.workspace = true
+nvp-raster.workspace = true
+# Laying text layers out for SVG `<text>` export (sibling crate; nvp-pdf does the same).
+nvp-text.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "hdr", "exr", "bmp"] }
+# Floating-point TIFF files (the `image` crate only handles 8 and 16 bits). The same version the
+# `image` crate already uses, so nothing new is built.
+tiff = "0.11"
+# Indexed-colour PNG files (PLTE + tRNS). The same version the `image` crate already uses.
+png = "0.18"
+zip = { version = "8.6.0", default-features = false }
+ciborium = "0.2.2"
+lz4_flex = "0.14.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+# Inflate/deflate for ZIP-compressed PSD channels (already used by nvp-pdf).
+miniz_oxide = "0.8"
+resvg = "0.45"
+# SVG value parsers (paths, points, colours) for the marker pre-pass. The same version usvg uses,
+# so nothing new is built (Apache-2.0 OR MIT).
+svgtypes = "0.15"
+# XML parser for OpenRaster stack.xml and KRA maindoc.xml (MIT/Apache-2.0; already in the tree
+# through usvg, so nothing new is built). DTDs are refused and the node count is capped.
+roxmltree = "0.21"
+
+[lints]
+workspace = true

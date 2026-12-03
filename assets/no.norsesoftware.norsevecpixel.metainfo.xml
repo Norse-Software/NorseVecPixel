@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata (software centres). `cargo xtask appimage` copies it to
+     usr/share/metainfo/ in the AppImage. -->
+<component type="desktop-application">
+  <id>no.norsesoftware.norsevecpixel</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Norse Vecpixel</name>
+  <summary>Modular graphics editor for vector, pixel and layout work</summary>
+  <developer id="no.norsesoftware">
+    <name>Norse Software</name>
+  </developer>
+  <description>
+    <p>
+      Norse Vecpixel is a modular graphics editor for Linux with Vector, Pixel and Layout
+      personas, GPU-accelerated compositing and an optional bring-your-own-key AI plugin.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/Norse-Software/NorseVecPixel</url>
+  <url type="bugtracker">https://github.com/Norse-Software/NorseVecPixel/issues</url>
+  <!-- The pictures are docs/media/ of the repository, served from its main branch. -->
+  <screenshots>
+    <screenshot type="default">
+      <caption>A festival poster made of vector shapes with live effects, in the floating layout with the Rose colours</caption>
+      <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/Norse-Software/NorseVecPixel/main/docs/media/hero-rose-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Layer styles, blend modes and a masked live filter</caption>
+      <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/Norse-Software/NorseVecPixel/main/docs/media/effects-rose.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A magazine page in the light Navy colours</caption>
+      <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/Norse-Software/NorseVecPixel/main/docs/media/layout-navy-light.png</image>
+    </screenshot>
+  </screenshots>
+  <launchable type="desktop-id">no.norsesoftware.norsevecpixel.desktop</launchable>
+  <icon type="stock">no.norsesoftware.norsevecpixel</icon>
+  <categories>
+    <category>Graphics</category>
+    <category>2DGraphics</category>
+  </categories>
+  <branding>
+    <color type="primary" scheme_preference="light">#a8e2b8</color>
+    <color type="primary" scheme_preference="dark">#1e6b3a</color>
+  </branding>
+  <provides>
+    <binary>norsevecpixel</binary>
+    <mediatype>image/png</mediatype>
+    <mediatype>image/jpeg</mediatype>
+    <mediatype>image/webp</mediatype>
+    <mediatype>image/tiff</mediatype>
+    <mediatype>image/svg+xml</mediatype>
+    <mediatype>image/svg+xml-compressed</mediatype>
+    <mediatype>image/vnd.adobe.photoshop</mediatype>
+    <mediatype>image/x-exr</mediatype>
+    <mediatype>image/vnd.radiance</mediatype>
+    <mediatype>image/openraster</mediatype>
+    <mediatype>application/x-krita</mediatype>
+    <mediatype>application/x-norsevecpixel-document</mediatype>
+    <mediatype>image/x-adobe-dng</mediatype>
+    <mediatype>image/x-canon-cr2</mediatype>
+    <mediatype>image/x-nikon-nef</mediatype>
+    <mediatype>image/x-nikon-nrw</mediatype>
+    <mediatype>image/x-sony-arw</mediatype>
+    <mediatype>image/x-sony-srf</mediatype>
+    <mediatype>image/x-sony-sr2</mediatype>
+    <mediatype>image/x-olympus-orf</mediatype>
+    <mediatype>image/x-panasonic-rw2</mediatype>
+    <mediatype>image/x-panasonic-rw</mediatype>
+    <mediatype>image/x-pentax-pef</mediatype>
+    <mediatype>image/x-kodak-dcr</mediatype>
+    <mediatype>image/x-kodak-kdc</mediatype>
+    <mediatype>image/x-phaseone-iiq</mediatype>
+    <mediatype>image/x-mamiya-mef</mediatype>
+    <mediatype>image/x-hasselblad-3fr</mediatype>
+    <mediatype>image/x-epson-erf</mediatype>
+    <mediatype>image/x-leaf-mos</mediatype>
+    <mediatype>image/x-samsung-srw</mediatype>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <!-- Newest first. The version is [workspace.package] version in Cargo.toml (YEAR.MONTH.N[-tag]). -->
+  <releases>
+    <release version="26.12.2-alpha" date="2026-12-03" type="development">
+      <description>
+        <p>The Pencil keeps its brush (dots, stars, taper) when drawn with a pen.</p>
+      </description>
+    </release>
+    <release version="26.12.1-alpha" date="2026-12-03" type="development">
+      <description>
+        <p>Smoother dragging with many layers, smoother pen strokes, Text window redesign and bug fixes.</p>
+      </description>
+    </release>
+    <release version="26.12.0-alpha" date="2026-12-03" type="development">
+      <description>
+        <p>First public alpha.</p>
+      </description>
+    </release>
+    <release version="26.11.1-alpha" date="2026-11-10" type="development">
+      <description>
+        <p>First public alpha.</p>
+      </description>
+    </release>
+  </releases>
+</component>

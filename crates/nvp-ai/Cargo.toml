@@ -1,0 +1,19 @@
+[package]
+name = "nvp-ai"
+description = "BYOK AI plugin: provider abstraction and key storage. No keys ship with the program."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+nvp-core.workspace = true
+serde_json = "1"
+# HTTP client for the real network sender (blocking, TLS through rustls).
+ureq = "3.4"
+# The system keyring (Secret Service over zbus, no libdbus), for API keys.
+keyring = { version = "4.2", default-features = false, features = ["v1"] }
+
+[lints]
+workspace = true

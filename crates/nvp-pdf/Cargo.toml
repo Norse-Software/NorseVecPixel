@@ -1,0 +1,27 @@
+[package]
+name = "nvp-pdf"
+description = "PDF export: pages as vector text and shapes, pictures, and flattened rasters where needed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+nvp-core.workspace = true
+nvp-color.workspace = true
+nvp-raster.workspace = true
+nvp-text.workspace = true
+nvp-vector.workspace = true
+# Writes the PDF structure we describe step by step (MIT/Apache, from the Typst project).
+pdf-writer = "0.15"
+# Deflate for the content and image streams (already in the tree through png).
+miniz_oxide = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# Cuts a font down to the letters used, for embedding (MIT/Apache, from the Typst project).
+subsetter = "0.2"
+# Reads font metrics and names (already used by nvp-text).
+skrifa = "0.44"
+
+[lints]
+workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "nvp-vector"
+description = "Vector graphics: paths, strokes, boolean operations, shapes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+nvp-core.workspace = true
+nvp-raster.workspace = true
+tiny-skia = "0.11"
+flo_curves = "0.8.1"
+# Exact-area edge coverage (Apache-2.0 OR MIT, used under MIT). Pinned to the version that
+# egui's epaint already uses, with the same features, so the build gains no new crate.
+vello_cpu = { version = "=0.1.0", default-features = false, features = ["std", "u8_pipeline", "f32_pipeline"] }
+
+[lints]
+workspace = true

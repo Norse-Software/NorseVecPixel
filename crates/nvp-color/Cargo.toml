@@ -1,0 +1,15 @@
+[package]
+name = "nvp-color"
+description = "Colour spaces, ICC colour management and conversion (sRGB, Display P3, CMYK, Lab)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nvp-core.workspace = true
+moxcms = "0.8"

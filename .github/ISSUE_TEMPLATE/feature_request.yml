@@ -1,0 +1,45 @@
+name: Feature request
+description: Suggest an idea or an improvement
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the idea. For an open question or an early idea, the Discussions are a better
+        place. In the program, **Help > Request a Feature…** gives a short text with your version and
+        system that you can paste below.
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: Existing issues
+      options:
+        - label: I searched the existing issues and this is not requested yet
+          required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: What do you want to do?
+      description: Describe the task or the problem first, not only the feature you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why does it matter?
+      description: How often you meet it, and what it costs you today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How could the program support it? Sketches and examples are welcome.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you tried
+  - type: input
+    id: version
+    attributes:
+      label: Norse Vecpixel version
+      description: Help > About shows it.

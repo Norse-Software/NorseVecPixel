@@ -1,0 +1,29 @@
+# Build output
+/target
+/dist
+*.AppImage
+*.AppDir
+/tools/bin/
+/sdk/target
+
+# Partial and temporary files
+*.part-*
+*.part
+*.tmp
+*.orig
+*.rej
+*.log
+
+# Local tool and test output
+/scratch/
+/test-output/
+/out/
+
+# Editor and OS files
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+__pycache__/

@@ -1,0 +1,39 @@
+# Release build machine for Norse Vecpixel: Ubuntu 22.04 (glibc 2.35), so the AppImage runs on old
+# and new distributions alike. The image holds only tools and -dev packages. The source is mounted
+# at /src at run time; the cargo registry and the target folder live in a host folder outside the
+# repository (mounted at /cache), see tools/podman/build-appimage.sh.
+#
+#   podman build -t norsevecpixel-build:ubuntu22.04 -f tools/podman/Containerfile tools/podman
+#
+# NOT installed on purpose: Vulkan drivers (mesa-vulkan-drivers). libvulkan-dev is here only so
+# the build can find the loader headers; the AppImage never bundles the loader or drivers.
+FROM docker.io/library/ubuntu:22.04
+
+# Pinned Rust (same as the host toolchain used for development). Change here when raising it.
+ARG RUST_VERSION=1.99.1
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/cache/cargo \
+    PATH=/opt/rustup/bin:/cache/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    APPIMAGE_EXTRACT_AND_RUN=1
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        build-essential cmake pkg-config git curl ca-certificates python3 \
+        patchelf squashfs-tools binutils file xz-utils desktop-file-utils \
+        libfuse2 zlib1g-dev appstream \
+        libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev libxcb-render0-dev \
+        libxcb-shape0-dev libxcb-xfixes0-dev libxi-dev libxcursor-dev libxrandr-dev \
+        libxinerama-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+# rustup lives in /opt (part of the image); the cargo registry (CARGO_HOME) is in the cache mount.
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh \
+ && RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/rustup sh /tmp/rustup-init.sh -y --no-modify-path \
+        --profile minimal --default-toolchain ${RUST_VERSION} \
+ && rm /tmp/rustup-init.sh \
+ && chmod -R a+rX /opt/rustup \
+ && /opt/rustup/bin/rustc --version
+
+WORKDIR /src

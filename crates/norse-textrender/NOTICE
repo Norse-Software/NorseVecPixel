@@ -1,0 +1,58 @@
+Norse TextRender
+Copyright (c) 2026 Norse Software / Tux of Valhalla
+Licensed under the MIT licence or the Apache License 2.0, at your option (LICENSE-MIT, LICENSE-APACHE).
+
+Where the code comes from
+-------------------------
+
+* An earlier text engine by the same authors (Tux of Valhalla, MIT OR Apache-2.0): its text rendering modules
+  (catalog, colour, config, face, gamma, prefetch, shape), as of 14 Nov 2026, covering the text engine, shaping,
+  hinting and gamma work with its calibration, and the idle prefetch. They were lifted out into this crate, and
+  its output was checked to be byte for byte the same as that engine's.
+
+* src/catalog.rs: the map from fontconfig weights to OpenType weights (`fc_weight_to_css`, twelve number pairs)
+  follows fontconfig's `FC_WEIGHT_*` constants and `FcWeightToOpenType` (src/fcweight.c,
+  https://gitlab.freedesktop.org/fontconfig/fontconfig, fontconfig's MIT-style licence). Only the numbers, no code.
+
+* src/render.rs, src/face.rs: the stem darkening amounts (1.21 % of the em size horizontally, 1.51 % vertically, at
+  most 0.3 px, none over 72 ppem) are the values measured by Pathfinder (https://github.com/servo/pathfinder,
+  MIT OR Apache-2.0). The outline emboldening follows the idea of FreeType's FT_Outline_EmboldenXY (written from
+  the description, no FreeType code). The LCD filter weights are FreeType's published filter values.
+
+Third-party material
+--------------------
+
+Microsoft Windows Terminal
+
+* What: the 13 gamma-ratio rows of the alpha correction of glyph coverage, and how they are normalised.
+* Where: src/gamma.rs (`GAMMA_ROWS`, `ratios`).
+* From: Microsoft's `DWrite_GetGammaRatios` and its table (`gammaIncorrectTargetRatios`), as published in
+  `src/renderer/atlas/dwrite_helpers.cpp` of https://github.com/microsoft/terminal and in `src/dwrite.cpp` of
+  https://github.com/lhecker/dwrite-hlsl. Both carry the same Microsoft copyright and MIT licence.
+* Licence: MIT
+
+    MIT License
+
+    Copyright (c) Microsoft Corporation. All rights reserved.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+Libraries used (not copied): skrifa and read-fonts (MIT OR Apache-2.0), ab_glyph_rasterizer (Apache-2.0),
+harfrust (MIT), unicode-bidi and unicode-script (MIT OR Apache-2.0), icu_segmenter (Unicode-3.0), fontdb (MIT),
+tiny-skia (BSD-3-Clause), image (MIT OR Apache-2.0), memmap2 (MIT OR Apache-2.0).

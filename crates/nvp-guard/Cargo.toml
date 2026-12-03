@@ -1,0 +1,16 @@
+[package]
+name = "nvp-guard"
+description = "Panic isolation, crash journal and a redacted crash log: a trimmed copy of Norse RustGuard."
+version.workspace = true
+edition.workspace = true
+# The code is Norse RustGuard (MIT OR Apache-2.0, Copyright (c) 2026 Norse Software), taken here
+# under MIT; see LICENSE-MIT and README.md.
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# No dependencies on purpose: the guard must work when everything else is broken.
+[dependencies]
+
+[lints]
+workspace = true

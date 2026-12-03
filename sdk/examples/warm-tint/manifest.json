@@ -1,0 +1,20 @@
+{
+  "format": "norsevecpixel-plugin",
+  "manifest_version": 1,
+  "id": "warm-tint",
+  "name": "Warm Tint",
+  "version": "1.0.0",
+  "description": "Example filter written with the Rust SDK: shifts the colours towards orange.",
+  "author": "Norse Software",
+  "wasm": "warm_tint.wasm",
+  "filters": [
+    {
+      "id": "warm",
+      "name": "Warm Tint",
+      "description": "Adds red and removes blue.",
+      "params": [
+        {"id": "amount", "label": "Amount", "type": "float", "min": 0, "max": 1, "default": 0.4}
+      ]
+    }
+  ]
+}

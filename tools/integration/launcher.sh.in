@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Norse Vecpixel: starts the NEWEST AppImage in the Releases folder. Installed by
+# tools/integration/install.sh. New builds copied to Releases are used at the next start.
+# install.sh replaces the next line with the folder, quoted for bash (printf %q).
+DEFAULT_RELEASES=@RELEASES@
+RELEASES="${NORSEVECPIXEL_RELEASES:-$DEFAULT_RELEASES}"
+
+# A problem is told on stderr and, when started from a menu (no terminal), as a notification.
+tell() {
+  echo "Norse Vecpixel: $1" >&2
+  if [ ! -t 2 ] && command -v notify-send >/dev/null 2>&1; then
+    notify-send "Norse Vecpixel" "$1" >/dev/null 2>&1 || true
+  fi
+}
+
+# Newest by modification time; a glob, so names with spaces or new lines are safe.
+newest=""
+for f in "$RELEASES"/NorseVecpixel-*.AppImage; do
+  [ -f "$f" ] || continue
+  if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then newest="$f"; fi
+done
+if [ -z "$newest" ]; then
+  tell "Found no NorseVecpixel-*.AppImage in $RELEASES"
+  exit 1
+fi
+if [ ! -x "$newest" ]; then
+  tell "$newest is not executable. Run: chmod +x \"$newest\""
+  exit 126
+fi
+
+# Mounting an AppImage needs FUSE 2: the library, a usable /dev/fuse and the fusermount helper.
+# Without them it is unpacked at every start instead (APPIMAGE_EXTRACT_AND_RUN=1: slower, works).
+# NVP_LAUNCHER_TEST_FUSE_LIB / NVP_LAUNCHER_TEST_FUSE_DEV exist only for tools/integration/test-install.sh.
+have_fuse_lib() {
+  if [ -n "${NVP_LAUNCHER_TEST_FUSE_LIB:-}" ]; then [ -e "$NVP_LAUNCHER_TEST_FUSE_LIB" ]; return; fi
+  local f
+  for f in /usr/lib/libfuse.so.2 /usr/lib64/libfuse.so.2 /lib/libfuse.so.2 /lib64/libfuse.so.2 \
+           /usr/lib/x86_64-linux-gnu/libfuse.so.2 /lib/x86_64-linux-gnu/libfuse.so.2; do
+    [ -e "$f" ] && return 0
+  done
+  PATH="$PATH:/sbin:/usr/sbin" command -v ldconfig >/dev/null 2>&1 \
+    && PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null | grep -q 'libfuse\.so\.2'
+}
+if [ -z "${APPIMAGE_EXTRACT_AND_RUN:-}" ]; then
+  dev="${NVP_LAUNCHER_TEST_FUSE_DEV:-/dev/fuse}"
+  why=""
+  if ! have_fuse_lib; then
+    why="libfuse.so.2 (FUSE 2) is not installed (Debian/Ubuntu: libfuse2 or libfuse2t64, Fedora: fuse-libs, Arch: fuse2)"
+  elif ! { [ -c "$dev" ] && [ -r "$dev" ] && [ -w "$dev" ]; }; then
+    why="$dev is missing or not readable and writable (common in containers and sandboxes)"
+  elif ! command -v fusermount >/dev/null 2>&1 && ! command -v fusermount3 >/dev/null 2>&1; then
+    why="fusermount is not installed (package fuse or fuse3)"
+  fi
+  if [ -n "$why" ]; then
+    echo "Norse Vecpixel: $why; the AppImage is unpacked at every start instead (slower start)." >&2
+    export APPIMAGE_EXTRACT_AND_RUN=1
+  fi
+fi
+exec "$newest" "$@"

@@ -1,0 +1,450 @@
+Hyphenation pattern data used by Norse Vecpixel (crates/nvp-text/src/hyphen.rs).
+The patterns are from the hyph-utf8 collection (http://www.hyphenation.org/tex). Each file
+keeps its own copyright and licence notice, reproduced below as required. Norwegian
+(nb and nn) uses the patterns of hyph-no.tex (nn only differs in a few exceptions).
+Swedish (LPPL only) is deliberately not included.
+
+======================================================================
+en-us: hyph-en-us.tex
+======================================================================
+title: Hyphenation patterns for American English
+copyright: Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: English, American spelling
+    tag: en-us
+version: 2005-05-30
+authors:
+  -
+    name: Gerard D.C. Kuiken
+licence:
+    text: >
+        Copying and distribution of this file, with or without modification,
+        are permitted in any medium without royalty provided the copyright
+        notice and this notice are preserved.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 3
+changes:
+    March 1, 1990 Initial release
+    May 30, 2005 Added copyright notice, no patterns change.
+texlive:
+    encoding: ascii
+    babelname: usenglishmax
+    legacy_patterns: ushyphmax.tex
+    message: Hyphenation patterns for American English
+    package: english
+known_bugs:
+    de-mo-c-rat: 'instead of dem-o-crat (see GitHub issue #15)'
+==========================================
+
+ushyphmax.tex -- patterns for more hyphenation pattern memory (12000+).
+Also known as ushyphen.max.
+
+Needs extended pattern memory.
+Hyphenation trie becomes 7283 with 377 ops.
+
+These patterns are based on the Hyphenation Exception Log
+published in TUGboat, Volume 10 (1989), No. 3, pp. 337-341,
+and a large number of incorrectly hyphenated words not yet published.
+If added to Liang's before the closing bracket } of \patterns,
+the patterns run errorfree as far as known at this moment.
+
+These patterns find all admissible hyphens of the words in
+the Exception Log.  ushyph2.tex is a smaller set.
+
+Please send bugs or suggestions to tex-live (at) tug.org.
+
+2005-05-30 (karl): in the past, ushyphmax.tex was a file containing
+only the additional patterns, without the \patterns command, etc.
+This turned out not to be very useful, since in practice the TeX
+distributions need one self-contained file for a language.  Therefore,
+ushyphmax.tex now contains both the additional patterns from
+Dr. Kuiken, and the original patterns and hyphenations from Knuth's
+hyphen.tex.
+
+The Plain TeX hyphenation tables.
+
+======================================================================
+de: hyph-de-1996.tex
+======================================================================
+title: Hyphenation patterns for German, reformed orthography (2006)
+
+notice: TeX-Trennmuster für die reformierte (2006) deutsche Rechtschreibung
+
+version: 2021-02-26
+
+authors:
+  -
+    name:    Deutschsprachige Trennmustermannschaft
+    contact: trennmuster@dante.de
+
+copyright: >
+    Copyright (C) 2013-2021
+    Stephan Hennig, Werner Lemberg, Günter Milde,
+    Sander van Geloven, Georg Pfeiffer, Gisbert W. Selke,
+    Tobias Wendorf, Keno Wehr
+
+licence:
+    name: MIT
+    url:  http://opensource.org/licenses/mit-license.php
+    text: >
+          Permission is hereby granted, free of charge, to any person
+          obtaining a copy of this software and associated documentation
+          files (the “Software”), to deal in the Software without
+          restriction, including without limitation the rights to use,
+          copy, modify, merge, publish, distribute, sublicense, and/or
+          sell copies of the Software, and to permit persons to whom the
+          Software is furnished to do so, subject to the following
+          conditions:
+
+          The above copyright notice and this permission notice shall be
+          included in all copies or substantial portions of the Software.
+
+          THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND,
+          EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+          OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+          NONINFRINGEMENT.  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+          HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+          WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+          FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+          OTHER DEALINGS IN THE SOFTWARE.
+
+source: http://repo.or.cz/w/wortliste.git?a=commit;h=45d803171e13e66f3537c064dd6e1014546ace87
+
+language:
+    name: German, reformed spelling
+    tag:  de-1996
+
+hyphenmins:
+    generation:
+        left:  2
+        right: 2
+    typesetting:
+        left:  2
+        right: 2
+
+texlive:
+    encoding: ec
+    babelname: ngerman
+    use_old_patterns_comment: Kept for the sake of backward compatibility, but newer and better patterns by WL are available.
+    legacy_patterns: dehyphn.tex
+    message: German hyphenation patterns (reformed orthography)
+    package: german
+
+===========================================================================
+
+======================================================================
+fr: hyph-fr.tex
+======================================================================
+title: Hyphenation patterns for French
+copyright: Copyright (C) 1994-2002 Daniel Flipo, Bernard Gaulle, 2016 Arthur Reutenauer
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: French
+    tag: fr
+version: V2.13 2016/05/12
+authors:
+    -
+        name: Daniel Flipo
+    -
+        name: Bernard Gaulle
+        note: deceased
+    -
+        name: Arthur Reutenauer
+        contact: arthur (at) reutenauer.eu
+    -
+        email: cesure-l (at) gutenberg (dot} eu (dot) org
+licence:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+    text: >
+        Permission is hereby granted, free of charge, to any person obtaining
+        a copy of this software and associated documentation files (the
+        "Software"), to deal in the Software without restriction, including
+        without limitation the rights to use, copy, modify, merge, publish,
+        distribute, sublicense, and/or sell copies of the Software, and to
+        permit persons to whom the Software is furnished to do so, subject to
+        the following conditions:
+
+        The above copyright notice and this permission notice shall be
+        included in all copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+        EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+        MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+        NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+        BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+        ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+        CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+        SOFTWARE.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 2
+texlive:
+    synonyms:
+        - patois
+        - francais
+    encoding: ec
+    babelname: french
+    legacy_patterns: frhyph.tex
+    message: French hyphenation patterns
+    description: Hyphenation patterns for French in T1/EC and UTF-8 encodings.
+==========================================
+%%%%%%% The most famous good guys who worked hard to obtain something usable.
+Jacques Desarmenien, Universite de Strasbourg :
+         -  << how to run TeX in a French environment: hyphenation, fonts,
+            typography. >> in Tugboat, 5 (1984) 91-102. and TeX85 conference
+         -  << La division par ordinateur des mots francais :
+            application a TeX >> in TSI vol. 5 No 4, 1986 (C) AFCET-
+                                                            Gauthier-Villars
+Norman Buckle, UQAH (nb; many additions)
+Michael Ferguson, INRS-Telecommunications (mjf) June 1988
+Justin Bur, Universite de Montreal (jbb; checked against original list)
+                   all patterns including apostrophe missing from nb list
+after that, GUTenberg  and specially Daniel Flipo and Bernard Gaulle
+did their best effort to improve the list of patterns.
+
+
+
+======================================================================
+es: hyph-es.tex
+======================================================================
+copyright: Copyright (C) 1993, 1997 Javier Bezos, 2001-2019 Javier Bezos, CervanTeX
+title: Hyphenation patterns for Spanish
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: Spanish
+    tag: es
+version: 5.0 2019-09-24
+authors:
+  -
+    name: Javier Bezos
+licence:
+    name: MIT/X11
+    url: https://opensource.org/licenses/MIT
+    text: >
+        Permission is hereby granted, free of charge, to any person obtaining a copy
+        of this software and associated documentation files (the "Software"), to deal
+        in the Software without restriction, including without limitation the rights
+        to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+        copies of the Software, and to permit persons to whom the Software is
+        furnished to do so, subject to the following conditions:
+
+        The above copyright notice and this permission notice shall be included in
+        all copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+        SOFTWARE.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 2
+texlive:
+    synonyms:
+        - espanol
+    encoding: ec
+    babelname: spanish
+    legacy_patterns: eshyph.tex
+    message: Spanish hyphenation patterns
+    description: Hyphenation patterns for Spanish in T1/EC and UTF-8 encodings.
+==========================================
+
+For further info, bug reports and comments:
+
+      https://github.com/jbezos/tex-hyphen-spanish
+
+I would like to thanks Francesc Carmona for his permission
+to steal parts of his work without restrictions. For his
+patterns, (c) by Francesc Carmona
+
+
+
+_____________________________________________________________
+Javier Bezos                | http://www.cervantex.es/
+.............................................................
+TeX y tipografia            | http://www.texnia.com/
+
+
+======================================================================
+nb: hyph-nb.tex
+======================================================================
+title: Hyphenation patterns for Norwegian, bokmål
+copyright: Copyright (C) 2004–2005 Rune Kleveland, Ole Michael Selberg, 2007 Karl Ove Hufthammer
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: Norwegian Bokmål, bokmål, norsk bokmål
+    tag: nb
+authors:
+    - name: Rune Kleveland
+    - name: Ole Michael Selberg
+    - name: Karl Ove HuftHammer
+version: 2007-02-10
+licence:
+    text: >
+        Copying and distribution of this file, with or without modification,
+        are permitted in any medium without royalty, provided the copyright
+        notice and this notice are preserved.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 2
+texlive:
+    synonyms:
+        - norwegian
+        - norsk
+    encoding: ec
+    babelname: bokmal
+    message: Norwegian Bokmal hyphenation patterns
+    package: norwegian
+==========================================
+This file contains hyphenation patterns for Norwegian Bokmål.
+It uses the Norwegian hyphenation patterns from hyph-no.tex,
+created by Rune Kleveland and Ole Michael Selberg. Please see
+that file for copyright information on those patterns.
+
+The patterns in hyph-no.tex are based on both Norwegian Bokmål
+and Norwegian Nynorsk, and works about equally well for both
+languages. This file, hyph-nb.tex, contains only a few hyphenation
+exceptions, for words that needs to be hyphenated differently for
+the two languages.
+
+Please send bugs or suggestions to karl@huftis.org.
+
+
+======================================================================
+nb patterns: hyph-no.tex
+======================================================================
+title: Hyphenation patterns for Norwegian
+copyright: Copyright (C) 2004, 2005 Rune Kleveland, Ole Michael Selberg
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: Norwegian, norsk
+    tag: "no"
+version: 2012-05-18
+    Patterns of January 25, 2005, with later additions and changes
+authors:
+    - name: Rune Kleveland
+    - name: Ole Michael Selberg
+licence:
+    - text: >
+        Copying and distribution of this file, with or without modification,
+        is permitted in any medium without royalty provided the copyright
+        notice and this notice are preserved.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 2
+texlive:
+    use_old_loader: true
+    message: Norwegian hyphenation patterns
+==========================================
+The following was written when this file was called nohyphbx.tex: [AR, 2016-05-21]
+
+Please send bugs or suggestions to tex-live (at) tug.org.
+
+Based on nohyphb.tex, originally generated by a script
+written by Rune Kleveland from dictionaries available from
+http://folk.uio.no/runekl/dictionary.html.
+
+Renamed nohyphbx.tex and adjusted manually by Ole Michael Selberg
+to prevent numerous wrong hyphenations, especially in compounds.
+
+In Kleveland's nohyphb.tex there were 26017 patterns. The present
+version of the revised nohyphbx.tex with UTF-8 encoding, which has
+been renamed hyph-no.tex, contains 27448 patterns --- plus
+108 exceptions in the \hyphenation-list.
+
+Changes from the CTAN version of 2007-02-07: 299 new patterns.
+Some old patterns have been deleted or changed.
+
+To load these hyphenation patterns the parameters
+of TeX must have the following minimum values:
+  trie_size = 33757
+  trie_op_size = 852
+(The corresponding values for nohyphb.tex are
+  trie_size = 31900    trie_op_size = 636)
+If you want to load more than one set of hyphenation patterns
+the parameters must be set to a value larger than or equal to
+the sum of all required values for each set.
+
+Notes on other Norwegian hyphenation pattern files, from Dag Langmyhr,
+tex-live mail of 29 Jun 2005 11:26:21 +0200.
+nohyph.tex -- manually created by Ivar Aavatsmark and others;
+  hyphenate according to pre-1973 rules; no longer recommended for use.
+  (Sometimes also known as nohyph1.tex.)
+nohyph2.tex -- created by Dag and a student; the present file,
+  nohyphbx.tex, is more extensive and is recommended.
+
+
+======================================================================
+da: hyph-da.tex
+======================================================================
+title: Hyphenation patterns for Danish
+copyright: Copyright (C) 1994 Frank Jensen
+notice: This file is part of the hyph-utf8 package.
+    See http://www.hyphenation.org/tex for more information.
+language:
+    name: Danish
+    tag: da
+version: 2011-01-11
+authors:
+  -
+    name: Frank Jensen
+    contact: frank.jensen (at) hugin.com
+licence:
+    - This file is available under any of these licences:
+    -
+        name: LPPL
+        version: 1.3
+        or_later: true
+        url: http://www.latex-project.org/lppl/lppl-1-3.html
+    -
+        name: MIT
+        url: https://opensource.org/licenses/MIT
+        text: >
+            Permission is hereby granted, free of charge, to any person
+            obtaining a copy of this software and associated documentation
+            files (the "Software"), to deal in the Software without
+            restriction, including without limitation the rights to use,
+            copy, modify, merge, publish, distribute, sublicense, and/or sell
+            copies of the Software, and to permit persons to whom the
+            Software is furnished to do so, subject to the following
+            conditions:
+
+            The above copyright notice and this permission notice shall be
+            included in all copies or substantial portions of the Software.
+
+            THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+            EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+            OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+            NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+            HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+            WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+            FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+            OTHER DEALINGS IN THE SOFTWARE.
+hyphenmins:
+    typesetting:
+        left: 2
+        right: 2
+changes:
+    - 2011-01-11 - remove support for OT1 encoding
+texlive:
+    encoding: ec
+    babelname: danish
+    legacy_patterns: dkhyph.tex
+    message: Danish hyphenation patterns
+    description: Hyphenation patterns for Danish in T1/EC and UTF-8 encodings.
+

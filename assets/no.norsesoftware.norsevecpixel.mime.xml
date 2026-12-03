@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- shared-mime-info definition of the Norse Vecpixel document (.nvp). The file is a zip archive
+     whose manifest holds the marker "NorseVecpixel", but the marker is not at a fixed offset, so
+     only the glob is used. Installed by tools/integration/install.sh and shipped in the AppImage
+     (usr/share/mime/packages/). -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-norsevecpixel-document">
+    <comment>Norse Vecpixel document</comment>
+    <sub-class-of type="application/zip"/>
+    <icon name="no.norsesoftware.norsevecpixel"/>
+    <glob pattern="*.nvp"/>
+  </mime-type>
+</mime-info>

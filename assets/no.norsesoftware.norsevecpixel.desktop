@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Norse Vecpixel
+GenericName=Graphics Editor
+Comment=Modular graphics editor
+Exec=norsevecpixel %F
+TryExec=norsevecpixel
+Icon=no.norsesoftware.norsevecpixel
+MimeType=image/png;image/jpeg;image/webp;image/tiff;image/svg+xml;image/svg+xml-compressed;image/vnd.adobe.photoshop;image/x-exr;image/vnd.radiance;image/openraster;application/x-krita;application/x-norsevecpixel-document;image/x-adobe-dng;image/x-canon-cr2;image/x-nikon-nef;image/x-nikon-nrw;image/x-sony-arw;image/x-sony-srf;image/x-sony-sr2;image/x-olympus-orf;image/x-panasonic-rw2;image/x-panasonic-rw;image/x-pentax-pef;image/x-kodak-dcr;image/x-kodak-kdc;image/x-phaseone-iiq;image/x-mamiya-mef;image/x-hasselblad-3fr;image/x-epson-erf;image/x-leaf-mos;image/x-samsung-srw;
+Keywords=image;picture;graphics;vector;svg;photo;png;layers;psd;raw;
+Categories=Graphics;2DGraphics;RasterGraphics;VectorGraphics;
+Terminal=false
+StartupNotify=true
+StartupWMClass=no.norsesoftware.norsevecpixel

@@ -1,0 +1,78 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/nvp-core",
+    "crates/nvp-color",
+    "crates/nvp-raster",
+    "crates/nvp-gpu",
+    "crates/nvp-vector",
+    "crates/nvp-text",
+    "crates/nvp-io",
+    "crates/nvp-raw",
+    "crates/nvp-pdf",
+    "crates/nvp-filters",
+    "crates/nvp-ai",
+    "crates/nvp-plugin",
+    "crates/nvp-mcp",
+    "crates/nvp-guard",
+    "crates/nvp-update",
+    "crates/nvp-ui",
+    "crates/nvp-app",
+    "crates/norse-textrender",
+    "xtask",
+]
+default-members = ["crates/nvp-app"]
+# The plugin SDK and its examples build for WebAssembly, on their own.
+exclude = ["sdk"]
+
+[workspace.package]
+version = "26.12.2-alpha"
+edition = "2024"
+license = "MIT"
+authors = ["Norse Software"]  # publisher and copyright holder: Norse Software (see LICENSE)
+publish = false
+
+[workspace.dependencies]
+nvp-core = { path = "crates/nvp-core" }
+nvp-color = { path = "crates/nvp-color" }
+nvp-raster = { path = "crates/nvp-raster" }
+nvp-gpu = { path = "crates/nvp-gpu" }
+nvp-vector = { path = "crates/nvp-vector" }
+nvp-text = { path = "crates/nvp-text" }
+nvp-io = { path = "crates/nvp-io" }
+nvp-raw = { path = "crates/nvp-raw" }
+nvp-pdf = { path = "crates/nvp-pdf" }
+nvp-ai = { path = "crates/nvp-ai" }
+nvp-plugin = { path = "crates/nvp-plugin" }
+nvp-mcp = { path = "crates/nvp-mcp" }
+nvp-guard = { path = "crates/nvp-guard" }
+nvp-update = { path = "crates/nvp-update" }
+nvp-ui = { path = "crates/nvp-ui" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+# Dependencies are built optimised even in dev, otherwise image and GPU code is unusably slow.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+# See third_party/NOTICE.md. winit and egui-winit are TEMPORARY: Wayland file drops and clipboard
+# (winit#4729, egui#8657).
+[patch.crates-io]
+winit = { git = "https://github.com/crmne/winit", rev = "17aa519fb3ea4957c6681fb5dc4efedc638125f5" }
+egui-winit = { path = "third_party/egui-winit" }
+# Not temporary: interface glyphs drawn by Norse TextRender (crates/norse-textrender), see third_party/NOTICE.md.
+epaint = { path = "third_party/epaint" }

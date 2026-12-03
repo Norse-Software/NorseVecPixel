@@ -1,0 +1,24 @@
+[package]
+name = "nvp-plugin"
+description = "Plugin host: loads WebAssembly plugins and runs them in a sandbox."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+nvp-core.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+# The WebAssembly runtime (Bytecode Alliance), with only what running a module needs: the
+# runtime and its compiler. No WASI (no files, clock or network for plugins), no component
+# model, no async. Pinned to an exact release.
+wasmtime = { version = "=49.0.2", default-features = false, features = ["runtime", "cranelift", "std"] }
+
+[dev-dependencies]
+# Writes small test plugins as text (WebAssembly text format). Not part of the program.
+wat = "1"
+
+[lints]
+workspace = true

@@ -1,0 +1,20 @@
+{
+  "format": "norsevecpixel-plugin",
+  "manifest_version": 1,
+  "id": "number-layers",
+  "name": "Number Layers",
+  "version": "1.0.0",
+  "description": "Example menu command written with the Rust SDK: puts a number in front of every layer name.",
+  "author": "Norse Software",
+  "wasm": "number_layers.wasm",
+  "commands": [
+    {
+      "id": "number",
+      "name": "Number the layers",
+      "description": "Renames layers to '01 Name', '02 Name' ... from the bottom up.",
+      "params": [
+        {"id": "digits", "label": "Digits", "type": "int", "min": 1, "max": 4, "default": 2}
+      ]
+    }
+  ]
+}

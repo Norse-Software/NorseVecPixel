@@ -1,0 +1,18 @@
+# The plugin SDK and the example plugins: a workspace of their own, built for WebAssembly
+# (`cargo build --release --target wasm32-unknown-unknown`), not part of the program's workspace.
+[workspace]
+resolver = "3"
+members = ["nvp-plugin-sdk", "examples/warm-tint", "examples/number-layers"]
+
+[workspace.package]
+version = "26.11.1-alpha"
+edition = "2024"
+license = "MIT"
+authors = ["Norse Software"]  # publisher and copyright holder: Norse Software (see LICENSE)
+publish = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

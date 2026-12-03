@@ -1,0 +1,23 @@
+[package]
+name = "nvp-gpu"
+description = "GPU layer over wgpu (Vulkan): layer compositing, blend modes, presentation. NVIDIA, AMD and Intel share one code path."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+nvp-core.workspace = true
+wgpu = "30.0.1"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+half = "2"
+nvp-raster.workspace = true
+
+[dev-dependencies]
+nvp-color.workspace = true
+nvp-io.workspace = true
+
+[lints]
+workspace = true

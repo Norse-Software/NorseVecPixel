@@ -1,0 +1,90 @@
+name: Bug report
+description: Something does not work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time to report a problem.
+
+        **Tip:** in the program, **Help > Report a Problem…** shows a report with your version, system,
+        desktop and graphics card. Read it, edit it if you like, press **Copy report** and paste it below.
+        Nothing is sent from the program.
+
+        **Never paste file paths, file names, private pictures or documents you do not want to share.**
+        Security problems go through the security policy, not through public issues.
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: Existing issues
+      options:
+        - label: I searched the existing issues and this problem is not reported yet
+          required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: A clear description of the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report from the program (optional)
+      description: Paste the text of Help > Report a Problem… here; it answers the questions below.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Norse Vecpixel version
+      description: Help > About shows it.
+      placeholder: 26.12.2-alpha
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Linux distribution
+      placeholder: Ubuntu 24.04, Fedora 41, Arch Linux ...
+  - type: input
+    id: desktop
+    attributes:
+      label: Desktop and window system
+      placeholder: KDE Plasma on Wayland, GNOME on X11 ...
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver
+      description: The status bar shows the GPU name.
+      placeholder: AMD Radeon RX 7800 with Mesa 24.2
+  - type: dropdown
+    id: package
+    attributes:
+      label: How you run the program
+      options:
+        - AppImage from the releases page
+        - Built from source
+        - Other
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Attachments
+      description: |
+        Screenshots, or a small file that shows the problem. Only attach files you made yourself and
+        are happy to share. If the program crashed, Help > About has a "Copy crash report" button.

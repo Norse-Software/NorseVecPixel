@@ -1,0 +1,15 @@
+[package]
+name = "nvp-raster"
+description = "Pixel algorithms on tiled images: brush engine and the CPU reference compositor."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+nvp-core.workspace = true
+nvp-color.workspace = true
+
+[lints]
+workspace = true

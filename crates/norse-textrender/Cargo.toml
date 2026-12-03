@@ -1,0 +1,56 @@
+[package]
+name = "norse-textrender"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+authors = ["Tux of Valhalla"]
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Norse TextRender: improves text rendering on Linux. Native hinting, gamma and contrast blend tables, stem darkening, presets, a glyph atlas and idle prefetch; optional shaping."
+readme = "README.md"
+# Not part of the crate when it is vendored: the crate's own development tools.
+exclude = ["tools/"]
+
+[features]
+default = ["shaping", "color"]
+# A font system with fallback chains, roles, fontconfig-style catalog and shaping (harfrust, bidi, segmentation).
+shaping = ["dep:harfrust", "dep:unicode-bidi", "dep:unicode-script", "dep:icu_segmenter", "dep:fontdb"]
+# Colour glyphs: COLR v0/v1 painted with tiny-skia, CBDT/sbix PNG bitmaps decoded with `image`.
+color = ["dep:tiny-skia", "dep:image"]
+# Map font files instead of reading them (needs `unsafe` for the mapping; off by default).
+mmap = ["dep:memmap2", "fontdb?/memmap"]
+# The catalog asks fontconfig's tools (`fc-list`, `fc-match`) for the installed fonts; without it the font
+# directories are scanned with fontdb.
+fontconfig = []
+
+[dependencies]
+skrifa = "0.47"
+ab_glyph_rasterizer = "0.1"
+memmap2 = { version = "0.9", optional = true }
+harfrust = { version = "0.13", optional = true }
+unicode-bidi = { version = "0.3", optional = true }
+unicode-script = { version = "0.5", optional = true }
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data", "auto"], optional = true }
+fontdb = { version = "0.23", default-features = false, features = ["std", "fs", "fontconfig"], optional = true }
+tiny-skia = { version = "0.11", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[dev-dependencies]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unimplemented = "deny"
+todo = "deny"
+unreachable = "deny"
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+# Vendored copy (Norse Vecpixel): the upstream `[profile.release]` (debug = 0) is left out; profiles of a workspace
+# member are ignored and cargo warns about them on every build. The upstream `[[example]]`/`[[test]]` sections
+# (only `required-features = ["shaping"]`, a default feature) are left out too, so cargo finds the tests by
+# itself and a copy without `tests/` and `examples/` still builds.

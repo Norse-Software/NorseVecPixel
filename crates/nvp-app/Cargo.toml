@@ -1,0 +1,28 @@
+[package]
+name = "nvp-app"
+description = "The main program (the AppImage target)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "norsevecpixel"
+path = "src/main.rs"
+
+[dependencies]
+nvp-core.workspace = true
+nvp-gpu.workspace = true
+nvp-ui.workspace = true
+nvp-mcp.workspace = true
+# Crash journal and crash log (crates/nvp-guard).
+nvp-guard.workspace = true
+eframe = { version = "0.36.2", default-features = false }
+
+[dev-dependencies]
+serde_json = "1"
+nvp-io.workspace = true
+
+[lints]
+workspace = true

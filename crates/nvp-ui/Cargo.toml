@@ -1,0 +1,53 @@
+[package]
+name = "nvp-ui"
+description = "User interface: panels, toolbars, personas, keyboard shortcuts."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts", "accesskit"] }
+egui_dock = { version = "0.21.1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+ciborium = "0.2.2"
+zbus = { version = "5.19", features = ["blocking-api"] }
+nvp-core.workspace = true
+nvp-mcp.workspace = true
+# Panic isolation, crash journal and crash log (crates/nvp-guard).
+nvp-guard.workspace = true
+# Help > Check for Updates (signed releases from GitHub, only when the person asks).
+nvp-update.workspace = true
+serde_json = "1"
+nvp-ai.workspace = true
+nvp-plugin.workspace = true
+nvp-gpu.workspace = true
+nvp-raster.workspace = true
+nvp-io.workspace = true
+nvp-raw.workspace = true
+nvp-pdf.workspace = true
+nvp-color.workspace = true
+nvp-text.workspace = true
+nvp-vector.workspace = true
+egui = "0.36.2"
+wayland-client = "0.31.10"
+wayland-backend = { version = "0.3.10", default-features = false, features = ["client_system"] }
+wayland-protocols = { version = "0.32.8", features = ["client", "unstable"] }
+winit = { version = "0.30.13", default-features = false, features = ["x11"] }
+egui_extras = { version = "0.36.2", default-features = false, features = ["svg"] }
+
+[dev-dependencies]
+# Writes a small test plugin as text.
+wat = "1"
+# Reads an indexed PNG back in a test (the version the `image` crate uses).
+png = "0.18"
+# Builds a small KRA-style archive for the file_open test (already in the tree through nvp-io).
+zip = { version = "8.6.0", default-features = false }
+# Packs an .svgz for the SVG open test (already in the tree through nvp-io).
+miniz_oxide = "0.8"
+# Draws every interface icon in a test, with the renderer egui_extras uses (already in the tree).
+resvg = "0.45"
+
+[lints]
+workspace = true

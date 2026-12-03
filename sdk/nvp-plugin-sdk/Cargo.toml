@@ -1,0 +1,12 @@
+[package]
+name = "nvp-plugin-sdk"
+description = "Write Norse Vecpixel plugins in Rust: filters, menu commands, file formats, AI services."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

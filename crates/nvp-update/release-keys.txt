@@ -1,0 +1,10 @@
+# Trusted release signing keys of Norse Vecpixel: the PUBLIC keys whose signature on a release's
+# SHA256SUMS is accepted. Built into the program (crates/nvp-update/src/keys.rs).
+#
+# Format: release <id> <base64 Ed25519 public key>      (one line per key)
+# Several lines are allowed: during a key rotation the old and the new key are both trusted, and a
+# release may carry signatures by both. Only PUBLIC keys belong here; the private key is made and
+# kept offline by the maintainer and never enters this repository.
+#
+
+release norse-2026-11 ESMkJcrNPapMu0Q0Fs8tuANxnnwQZCs3xP9mBTjTxtc=
