@@ -29,7 +29,7 @@ miniz_oxide = "0.8"
 resvg = "0.45"
 # SVG value parsers (paths, points, colours) for the marker pre-pass. The same version usvg uses,
 # so nothing new is built (Apache-2.0 OR MIT).
-svgtypes = "0.15"
+svgtypes = "0.16"
 # XML parser for OpenRaster stack.xml and KRA maindoc.xml (MIT/Apache-2.0; already in the tree
 # through usvg, so nothing new is built). DTDs are refused and the node count is capped.
 roxmltree = "0.21"
