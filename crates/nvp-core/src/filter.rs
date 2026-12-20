@@ -39,6 +39,13 @@ pub const MAX_CUTOUT_FIDELITY: u32 = 3;
 /// Largest region (mode filter) radius a renderer runs for Cutout, after magnification in a
 /// detail render: a disc of about 800 pixels.
 pub const MAX_CUTOUT_REGION: u32 = 16;
+/// Widest ring of the sticker outline in pixels (each of the two rings).
+pub const MAX_STICKER: f32 = 256.0;
+/// Alpha at or above which a pixel belongs to the shape the sticker outline follows.
+pub const STICKER_ALPHA_CUT: f32 = 0.5;
+/// Widest sticker outline a magnified render draws, in target pixels (the jump-flood field keeps
+/// its coordinates in 16 bits and the passes grow with the logarithm of this).
+pub const MAX_STICKER_DETAIL: f32 = 2048.0;
 
 /// Radius in pixels of the disc whose majority band a Cutout pixel takes: `1 + round(simplicity)`.
 pub fn cutout_region_radius(simplicity: f32) -> u32 {
@@ -263,13 +270,116 @@ pub enum Filter {
     /// and ghosts, laid onto what is below in linear light (screen, or added in float
     /// documents). See `LensFlare` for the settings.
     LensFlare(crate::flare::LensFlare),
+    /// A die-cut sticker border: one or two rings of solid colour around the shape's alpha
+    /// (`StickerOutline`), laid BEHIND the picture. Widths up to 256 pixels.
+    StickerOutline(StickerOutline),
+    /// Turns brightness into transparency: the alpha becomes alpha times the displayed
+    /// brightness (Rec. 709 weights), the colour stays. Used for luma track mattes.
+    LumaToAlpha,
+    /// An effect of the library (`crate::fxlib`): transitions, generators, keys, distortions,
+    /// stylisations and the particle emitter, each with a table of settings.
+    Fx(crate::fxlib::Fx),
+    /// Carries the colours of the layers below from one linear working space to another
+    /// (`crate::scene`): a 3x3 matrix on linear light, alpha unchanged. In an sRGB-blended
+    /// document the working values are decoded with the sRGB curve first and encoded (clamped)
+    /// after.
+    ColourTransform {
+        from: crate::scene::WorkingSpace,
+        to: crate::scene::WorkingSpace,
+    },
+}
+
+/// Settings of `Filter::StickerOutline`. The shape is every pixel whose alpha is at least
+/// `STICKER_ALPHA_CUT`; the first ring covers the pixels within `width` of it (Euclidean distance
+/// between pixel centres for round corners, the larger of the two axis distances for hard,
+/// square corners), the second ring the next `width2` pixels. The rim of each ring is one pixel
+/// soft. Alpha of the shape is kept; the rings are laid behind it. Colours are sRGB 0..=1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StickerOutline {
+    pub color: [f32; 3],
+    pub opacity: f32,
+    pub width: f32,
+    pub color2: [f32; 3],
+    pub opacity2: f32,
+    pub width2: f32,
+    /// 0 = round corners (the outline is an offset of the shape), 1 = hard, square corners.
+    pub corners: u32,
+}
+
+impl StickerOutline {
+    /// Number of numbers in `params` / `from_params`.
+    pub const PARAMS: usize = 11;
+
+    pub fn params(&self) -> Vec<f32> {
+        vec![
+            self.color[0],
+            self.color[1],
+            self.color[2],
+            self.opacity,
+            self.width,
+            self.color2[0],
+            self.color2[1],
+            self.color2[2],
+            self.opacity2,
+            self.width2,
+            self.corners as f32,
+        ]
+    }
+
+    /// Reads the numbers back, bringing them into range (`None` for a wrong count).
+    pub fn from_params(p: &[f32]) -> Option<Self> {
+        if p.len() != Self::PARAMS {
+            return None;
+        }
+        let n = |i: usize, lo: f32, hi: f32, d: f32| finite(p[i], lo, hi, d);
+        Some(StickerOutline {
+            color: [
+                n(0, 0.0, 1.0, 1.0),
+                n(1, 0.0, 1.0, 1.0),
+                n(2, 0.0, 1.0, 1.0),
+            ],
+            opacity: n(3, 0.0, 1.0, 1.0),
+            width: n(4, 0.0, MAX_STICKER, 12.0),
+            color2: [
+                n(5, 0.0, 1.0, 0.0),
+                n(6, 0.0, 1.0, 0.0),
+                n(7, 0.0, 1.0, 0.0),
+            ],
+            opacity2: n(8, 0.0, 1.0, 0.0),
+            width2: n(9, 0.0, MAX_STICKER, 0.0),
+            corners: u32::from(n(10, 0.0, 1.0, 0.0) >= 0.5),
+        })
+    }
+
+    /// A white border, a thin dark cut line outside it (off until its opacity is raised).
+    pub fn standard() -> Self {
+        StickerOutline {
+            color: [1.0, 1.0, 1.0],
+            opacity: 1.0,
+            width: 12.0,
+            color2: [0.0, 0.0, 0.0],
+            opacity2: 0.0,
+            width2: 2.0,
+            corners: 0,
+        }
+    }
+
+    /// Whether nothing is drawn.
+    pub fn is_identity(&self) -> bool {
+        (self.width <= 0.0 || self.opacity <= 0.0) && (self.width2 <= 0.0 || self.opacity2 <= 0.0)
+    }
+
+    /// The reach of the outer edge (both rings) in pixels.
+    pub fn reach(&self) -> f32 {
+        self.width.max(0.0) + self.width2.max(0.0)
+    }
 }
 
 /// Largest dehaze patch radius (a window of up to 31 x 31 pixels).
 pub const MAX_PATCH: u32 = 15;
 
 /// Names used in files and menus, in menu order. The GPU shader numbers filters the same way.
-pub const KINDS: [&str; 30] = [
+pub const KINDS: [&str; 59] = [
     "gaussian_blur",
     "motion_blur",
     "unsharp_mask",
@@ -300,6 +410,37 @@ pub const KINDS: [&str; 30] = [
     "dehaze",
     "cutout",
     "lens_flare",
+    "sticker_outline",
+    "luma_to_alpha",
+    // The effects library (`crate::fxlib::LIBRARY`, in its order).
+    "dissolve",
+    "linear_wipe",
+    "shape_wipe",
+    "clock_wipe",
+    "slide",
+    "zoom_in",
+    "blur_dissolve",
+    "luma_wipe",
+    "fold_away",
+    "ramp",
+    "four_colour",
+    "checkerboard",
+    "grid",
+    "fractal_noise",
+    "cells",
+    "rays",
+    "chroma_key",
+    "luma_key",
+    "colour_range_key",
+    "matte_choke",
+    "displace",
+    "wave_warp",
+    "rgb_split",
+    "scanlines",
+    "halftone",
+    "particles",
+    // Scene colour (`crate::scene`).
+    "colour_transform",
 ];
 
 fn finite(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
@@ -343,6 +484,10 @@ impl Filter {
             Filter::Dehaze { .. } => KINDS[27],
             Filter::Cutout { .. } => KINDS[28],
             Filter::LensFlare(_) => KINDS[29],
+            Filter::StickerOutline(_) => KINDS[30],
+            Filter::LumaToAlpha => KINDS[31],
+            Filter::Fx(fx) => fx.kind.id(),
+            Filter::ColourTransform { .. } => KINDS[58],
         }
     }
 
@@ -382,7 +527,10 @@ impl Filter {
             "dehaze" => "Dehaze",
             "cutout" => "Cutout",
             "lens_flare" => "Lens Flare",
-            _ => "Filter",
+            "sticker_outline" => "Sticker Outline",
+            "luma_to_alpha" => "Luma to Alpha",
+            "colour_transform" => "Colour Transform",
+            other => crate::fxlib::FxKind::parse(other).map_or("Filter", |k| k.info().label),
         }
     }
 
@@ -530,7 +678,13 @@ impl Filter {
                 fidelity: 2,
             },
             "lens_flare" => Filter::LensFlare(crate::flare::LensFlare::preset(0)),
-            _ => return None,
+            "sticker_outline" => Filter::StickerOutline(StickerOutline::standard()),
+            "luma_to_alpha" => Filter::LumaToAlpha,
+            "colour_transform" => Filter::ColourTransform {
+                from: crate::scene::WorkingSpace::SrgbLinear,
+                to: crate::scene::WorkingSpace::AcesCg,
+            },
+            other => Filter::Fx(crate::fxlib::Fx::new(crate::fxlib::FxKind::parse(other)?)),
         })
     }
 
@@ -575,6 +729,10 @@ impl Filter {
             // Even two bands and no smoothing flatten the picture into regions.
             Filter::Cutout { .. } => false,
             Filter::LensFlare(f) => f.intensity <= 0.0,
+            Filter::StickerOutline(s) => s.is_identity(),
+            Filter::LumaToAlpha => false,
+            Filter::Fx(fx) => fx.is_identity(),
+            Filter::ColourTransform { from, to } => from == to,
         }
     }
 
@@ -755,6 +913,10 @@ impl Filter {
                 fidelity,
             } => vec![levels as f32, simplicity, fidelity as f32],
             Filter::LensFlare(f) => f.params().to_vec(),
+            Filter::StickerOutline(s) => s.params(),
+            Filter::LumaToAlpha => Vec::new(),
+            Filter::Fx(fx) => fx.params(),
+            Filter::ColourTransform { from, to } => vec![from.index() as f32, to.index() as f32],
         }
     }
 
@@ -1061,8 +1223,54 @@ impl Filter {
                 }
             }
             "lens_flare" => Filter::LensFlare(crate::flare::LensFlare::from_params(p)?),
-            _ => return None,
+            "sticker_outline" => Filter::StickerOutline(StickerOutline::from_params(p)?),
+            "luma_to_alpha" => Filter::LumaToAlpha,
+            "colour_transform" => {
+                expect(2)?;
+                let space = |i: usize| {
+                    crate::scene::WorkingSpace::from_index(n(i, 0.0, 2.0, 0.0).round() as u32)
+                        .unwrap_or_default()
+                };
+                Filter::ColourTransform {
+                    from: space(0),
+                    to: space(1),
+                }
+            }
+            other => Filter::Fx(crate::fxlib::Fx::from_params(
+                crate::fxlib::FxKind::parse(other)?,
+                p,
+            )?),
         })
+    }
+
+    /// The library effect, when it is one.
+    pub fn fx(&self) -> Option<&crate::fxlib::Fx> {
+        match self {
+            Filter::Fx(fx) => Some(fx),
+            _ => None,
+        }
+    }
+
+    /// The name of setting `n` (for the animation inspector).
+    pub fn param_label(&self, n: usize) -> Option<String> {
+        match self {
+            Filter::Fx(fx) => crate::fxlib::Fx::param_label(fx.kind, n),
+            _ => None,
+        }
+    }
+
+    /// Writes the layer's own time into an effect that moves by itself; true when it changed.
+    pub fn set_clock(&mut self, seconds: f32) -> bool {
+        match self {
+            Filter::Fx(fx) => fx.set_clock(seconds),
+            _ => false,
+        }
+    }
+
+    /// Whether the effect moves by itself over time (reads the clock).
+    pub fn has_clock(&self) -> bool {
+        self.fx()
+            .is_some_and(|fx| crate::fxlib::Fx::clock_slot(fx.kind).is_some())
     }
 }
 

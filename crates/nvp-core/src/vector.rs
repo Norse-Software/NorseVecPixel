@@ -525,6 +525,54 @@ pub struct VectorData {
     /// `/OP /op` with overprint mode 1). Only a printed CMYK or spot-colour PDF shows it; the
     /// program draws the shape as usual.
     pub overprint: bool,
+    /// Copies of the paths, each moved, turned and scaled a step further than the one before
+    /// (see `Repeater`); drawn with the same fill and stroke. `None` = just the shape.
+    pub repeater: Option<Repeater>,
+}
+
+/// Repeats a shape's paths: copy k (0 = the shape itself) is the shape with the step transform
+/// applied k times. The step turns by `rotation` degrees and scales by `scale` about the middle
+/// of the shape's paths, then moves by `offset`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Repeater {
+    /// How many copies, the shape itself included (1..=`MAX_REPEAT`).
+    pub copies: f32,
+    pub offset: (f32, f32),
+    pub rotation: f32,
+    pub scale: f32,
+}
+
+/// Most copies a repeater makes.
+pub const MAX_REPEAT: f32 = 500.0;
+
+impl Default for Repeater {
+    fn default() -> Self {
+        Repeater {
+            copies: 3.0,
+            offset: (100.0, 0.0),
+            rotation: 0.0,
+            scale: 1.0,
+        }
+    }
+}
+
+impl Repeater {
+    pub fn cleaned(self) -> Repeater {
+        Repeater {
+            copies: tame(self.copies, 1.0, MAX_REPEAT, 1.0),
+            offset: (
+                tame(self.offset.0, -COORD, COORD, 0.0),
+                tame(self.offset.1, -COORD, COORD, 0.0),
+            ),
+            rotation: tame(self.rotation, -36_000.0, 36_000.0, 0.0),
+            scale: tame(self.scale, 0.01, 10.0, 1.0),
+        }
+    }
+
+    /// Whole copies made (the number may be animated, so it is rounded).
+    pub fn count(&self) -> usize {
+        self.copies.round().clamp(1.0, MAX_REPEAT) as usize
+    }
 }
 
 pub const MAX_SUBPATHS: usize = 4096;
@@ -545,6 +593,7 @@ impl Default for VectorData {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         }
     }
 }
@@ -677,6 +726,58 @@ impl VectorData {
             self.origin.0.clamp(-1_000_000, 1_000_000),
             self.origin.1.clamp(-1_000_000, 1_000_000),
         );
+        self.repeater = self.repeater.map(Repeater::cleaned);
+    }
+
+    /// The paths the shape draws: its own, and the repeater's copies after them (capped so the
+    /// node limit holds).
+    pub fn shown_paths(&self) -> std::borrow::Cow<'_, [SubPath]> {
+        let Some(r) = self.repeater else {
+            return std::borrow::Cow::Borrowed(&self.paths);
+        };
+        let n = r.count();
+        if n <= 1 || self.paths.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.paths);
+        }
+        let nodes = self.node_count().max(1);
+        let n = n.min((MAX_NODES * 4 / nodes).max(1));
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in &self.paths {
+            for q in &p.nodes {
+                x0 = x0.min(q.x);
+                y0 = y0.min(q.y);
+                x1 = x1.max(q.x);
+                y1 = y1.max(q.y);
+            }
+        }
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let step = Transform::scale_about(r.scale, r.scale, (cx, cy))
+            .then(Transform::rotate_about(r.rotation, (cx, cy)))
+            .then(Transform::translate(r.offset.0, r.offset.1));
+        let mut out = Vec::with_capacity(self.paths.len() * n);
+        out.extend(self.paths.iter().cloned());
+        let mut t = Transform::IDENTITY;
+        for _ in 1..n {
+            t = t.then(step);
+            out.extend(self.paths.iter().map(|p| SubPath {
+                nodes: p.nodes.iter().map(|q| q.map(|v| t.apply(v))).collect(),
+                closed: p.closed,
+            }));
+        }
+        std::borrow::Cow::Owned(out)
+    }
+
+    /// The shape with the repeater's copies made into plain paths (what renderers draw).
+    pub fn expanded(&self) -> std::borrow::Cow<'_, VectorData> {
+        if self.repeater.is_none_or(|r| r.count() <= 1) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let paths = self.shown_paths().into_owned();
+        std::borrow::Cow::Owned(VectorData {
+            paths,
+            repeater: None,
+            ..self.clone()
+        })
     }
 
     pub fn node_count(&self) -> usize {
@@ -754,6 +855,15 @@ impl VectorData {
             global_fill: self.global_fill,
             global_stroke: self.global_stroke,
             overprint: self.overprint,
+            repeater: self.repeater.map(|r| {
+                let (ox, oy) = (r.offset.0, r.offset.1);
+                let o0 = t.apply((0.0, 0.0));
+                let o1 = t.apply((ox, oy));
+                Repeater {
+                    offset: (o1.0 - o0.0, o1.1 - o0.1),
+                    ..r
+                }
+            }),
             extras: self
                 .extras
                 .iter()

@@ -25,17 +25,20 @@ const MIN_GAP: f32 = 0.004;
 /// How far outside the box (in points) a dragged point must be let go to be removed.
 const DROP_OUT: f32 = 24.0;
 
-/// The least side of the curve box: smaller, points sit too close to drag one apart.
+/// The least side of the curve box where there is room: smaller, points sit close together.
 pub const MIN_SIDE: f32 = 120.0;
+/// The least side in a low view (a docked 1280 x 720 window has no room for `MIN_SIDE` under a
+/// masked adjustment layer): still wide enough to grab and drag a point apart from the next.
+pub const LOW_SIDE: f32 = 96.0;
 /// The largest side of the curve box.
 pub const MAX_SIDE: f32 = 260.0;
 
 /// The side of the square curve box: as wide as the panel allows (`MIN_SIDE`..`MAX_SIDE`), but
-/// no taller than `room` (the height that is left in view for it), never below `MIN_SIDE`.
+/// no taller than `room` (the height that is left in view for it), never below `LOW_SIDE`.
 pub fn box_side(width: f32, room: f32) -> f32 {
     let wide = width.clamp(MIN_SIDE, MAX_SIDE);
     if room.is_finite() {
-        wide.min(room.floor()).max(MIN_SIDE)
+        wide.min(room.floor()).max(LOW_SIDE)
     } else {
         wide
     }
@@ -55,8 +58,8 @@ struct Grab {
 }
 
 /// Where to put a new point at input `x` without crowding a neighbour: the index, or `None`.
-fn insert_at(curve: &Curve, x: f32) -> Option<usize> {
-    if curve.len() >= MAX_CURVE_POINTS {
+fn insert_at(curve: &Curve, x: f32, max_points: usize) -> Option<usize> {
+    if curve.len() >= max_points {
         return None;
     }
     let at = curve.iter().position(|c| c.0 > x).unwrap_or(curve.len());
@@ -74,8 +77,30 @@ pub fn owns_delete(ctx: &egui::Context) -> bool {
 
 const FOCUS_KEY: &str = "curve_editor_focus";
 
-/// Draws the editor in a square box of `side` points (see `box_side`).
-pub fn curve_editor(ui: &mut egui::Ui, curve: &mut Curve, tint: Color32, side: f32) -> CurveEdit {
+/// Draws the editor in a square box of `side` points (see `box_side`), with `hint` as its
+/// tooltip when given (where no hint line fits under the box).
+pub fn curve_editor(
+    ui: &mut egui::Ui,
+    curve: &mut Curve,
+    tint: Color32,
+    side: f32,
+    hint: Option<&str>,
+) -> CurveEdit {
+    curve_editor_limited(ui, curve, tint, side, hint, MAX_CURVE_POINTS, None).0
+}
+
+/// `curve_editor` with at most `max_points` points and an own AccessKit name (`name`, else the
+/// tone-curve name); also returns the box, so callers can draw marks on it.
+pub fn curve_editor_limited(
+    ui: &mut egui::Ui,
+    curve: &mut Curve,
+    tint: Color32,
+    side: f32,
+    hint: Option<&str>,
+    max_points: usize,
+    name: Option<&str>,
+) -> (CurveEdit, egui::Rect) {
+    let max_points = max_points.clamp(2, MAX_CURVE_POINTS);
     let (response, painter) = ui.allocate_painter(
         Vec2::splat(side),
         Sense::click_and_drag() | Sense::FOCUSABLE,
@@ -144,7 +169,7 @@ pub fn curve_editor(ui: &mut egui::Ui, curve: &mut Curve, tint: Color32, side: f
         response.request_focus();
         let picked = nearest(p, curve).or_else(|| {
             let (x, _) = to_curve(p);
-            let at = insert_at(curve, x)?;
+            let at = insert_at(curve, x, max_points)?;
             curve.insert(at, (x, eval_curve(curve, x)));
             edit.changed = true;
             Some(at)
@@ -265,11 +290,13 @@ pub fn curve_editor(ui: &mut egui::Ui, curve: &mut Curve, tint: Color32, side: f
         Stroke::new(1.0, tk.hairline),
         egui::StrokeKind::Inside,
     );
-    crate::theme::named(
-        response,
-        "Curve (click to add a point, drag to move, right-click or drag out to remove)",
-    );
-    edit
+    let default_name =
+        "Curve (click to add a point, drag to move, right-click or drag out to remove)";
+    let response = crate::theme::named(response, name.unwrap_or(default_name));
+    if let Some(hint) = hint {
+        response.on_hover_text(hint);
+    }
+    (edit, rect)
 }
 
 #[cfg(test)]
@@ -317,7 +344,7 @@ mod tests {
             let edits = &mut self.edits;
             let mut out = self.ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    let e = curve_editor(ui, curve, Color32::WHITE, SIDE);
+                    let e = curve_editor(ui, curve, Color32::WHITE, SIDE, None);
                     edits.push(e);
                 });
             });

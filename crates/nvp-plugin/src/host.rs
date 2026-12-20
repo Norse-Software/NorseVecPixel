@@ -9,8 +9,8 @@ use crate::manifest::{MAX_MANIFEST_BYTES, Manifest};
 
 /// The biggest module file that is read.
 const MAX_WASM_BYTES: u64 = 32 * 1024 * 1024;
-/// The interface version a plugin must report.
-pub const ABI_VERSION: i32 = 1;
+/// The newest interface version a plugin may report (1 still loads).
+pub const ABI_VERSION: i32 = 2;
 
 /// A picture a plugin read from a file: RGBA8, sRGB, straight alpha.
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +126,8 @@ pub struct Plugin {
     pub manifest: Option<Manifest>,
     pub status: Status,
     module: Option<Module>,
+    /// The interface version the module speaks (1 or 2; 0 when it is not usable).
+    pub abi: i32,
     engine: Engine,
 }
 
@@ -160,6 +162,7 @@ impl PluginHost {
             manifest,
             status: Status::Failed(why),
             module: None,
+            abi: 0,
             engine: self.engine.clone(),
         };
         let manifest_path = dir.join("manifest.json");
@@ -181,14 +184,16 @@ impl PluginHost {
                 return fail(Some(manifest), format!("the module is not valid: {e}"));
             }
         };
-        if let Err(e) = check_module(&self.engine, &module, &manifest) {
-            return fail(Some(manifest), e.to_string());
-        }
+        let abi = match check_module(&self.engine, &module, &manifest) {
+            Ok(v) => v,
+            Err(e) => return fail(Some(manifest), e.to_string()),
+        };
         Plugin {
             dir: dir.to_path_buf(),
             manifest: Some(manifest),
             status: Status::Ready,
             module: Some(module),
+            abi,
             engine: self.engine.clone(),
         }
     }
@@ -287,8 +292,9 @@ fn to_error(e: wasmtime::Error) -> PluginError {
 }
 
 /// A plugin must import nothing, export memory and the functions of the interface, and say it
-/// speaks version 1. Checked by really starting it, with small limits.
-fn check_module(engine: &Engine, module: &Module, manifest: &Manifest) -> Result<(), PluginError> {
+/// speaks version 1 or 2 (2 when the manifest uses version 2 features). Checked by really
+/// starting it, with small limits. Gives the version.
+fn check_module(engine: &Engine, module: &Module, manifest: &Manifest) -> Result<i32, PluginError> {
     if let Some(i) = module.imports().next() {
         return Err(PluginError::Invalid(format!(
             "the module asks for \"{}.{}\", but plugins get nothing from outside",
@@ -309,10 +315,16 @@ fn check_module(engine: &Engine, module: &Module, manifest: &Manifest) -> Result
         .map_err(|_| PluginError::Invalid("the module has no nvp_abi_version() -> i32".into()))?
         .call(&mut store, ())
         .map_err(to_error)?;
-    if version != ABI_VERSION {
+    if !(1..=ABI_VERSION).contains(&version) {
         return Err(PluginError::Invalid(format!(
-            "the plugin speaks interface version {version}, this program version {ABI_VERSION}"
+            "the plugin speaks interface version {version}, this program versions 1 to {ABI_VERSION}"
         )));
+    }
+    if manifest.needs_v2() && version < 2 {
+        return Err(PluginError::Invalid(
+            "the manifest asks for permissions or reads, which need a module of interface version 2"
+                .into(),
+        ));
     }
     instance
         .get_typed_func::<i32, i32>(&mut store, "nvp_alloc")
@@ -366,7 +378,7 @@ fn check_module(engine: &Engine, module: &Module, manifest: &Manifest) -> Result
                 )
             })?;
     }
-    Ok(())
+    Ok(version)
 }
 
 impl Plugin {
@@ -914,6 +926,38 @@ mod tests {
         assert!(matches!(host.load(&dir).status, Status::Failed(_)));
         std::fs::write(dir.join("manifest.json"), "{}").unwrap();
         assert!(matches!(host.load(&dir).status, Status::Failed(_)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn version_2_modules_load_and_version_2_manifests_need_them() {
+        let root = scratch("v2");
+        let host = PluginHost::new().unwrap();
+        let v2 = WAT.replace(
+            "(func (export \"nvp_abi_version\") (result i32) i32.const 1)",
+            "(func (export \"nvp_abi_version\") (result i32) i32.const 2)",
+        );
+        // A version 2 module with a version 1 manifest: loads, reports 2.
+        let p = host.load(&write_plugin(&root, "two", MANIFEST, &v2));
+        assert_eq!((p.is_ready(), p.abi), (true, 2), "{:?}", p.status);
+        // A version 1 module still loads.
+        let p = host.load(&write_plugin(&root, "one", MANIFEST, WAT));
+        assert_eq!((p.is_ready(), p.abi), (true, 1), "{:?}", p.status);
+        // A manifest asking for permissions needs a version 2 module.
+        let wants = MANIFEST
+            .replace("\"manifest_version\": 1", "\"manifest_version\": 2")
+            .replace("\"filters\":", "\"permissions\": [\"edit\"], \"filters\":");
+        let p = host.load(&write_plugin(&root, "asks", &wants, WAT));
+        match &p.status {
+            Status::Failed(why) => assert!(why.contains("version 2"), "{why}"),
+            Status::Ready => panic!("a version 1 module cannot take permissions"),
+        }
+        let p = host.load(&write_plugin(&root, "asks2", &wants, &v2));
+        assert!(p.is_ready(), "{:?}", p.status);
+        assert_eq!(
+            p.manifest.as_ref().unwrap().permissions,
+            vec!["edit".to_string()]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

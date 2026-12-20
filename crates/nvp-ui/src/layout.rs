@@ -19,9 +19,6 @@ pub enum PanelRequest {
     Show(Tab),
     /// Close every panel of the group the panel is in.
     CloseGroupOf(Tab),
-    /// The Export persona was chosen (true) or left (false): the Export panel gets a group of
-    /// its own at the top and the Color group folds, and back.
-    ExportPersona(bool),
 }
 
 /// Largest layout file read; anything bigger is not ours.
@@ -29,7 +26,7 @@ const MAX_FILE: u64 = 256 * 1024;
 
 /// The panels of the default arrangement, group by group from the top. A group holds no more
 /// tabs than its strip shows at the default width, so no title is cut; the panels that are not
-/// listed (`HIDDEN_BY_DEFAULT`) open from the Window menu (Export also with its persona).
+/// listed (`HIDDEN_BY_DEFAULT`) open from the Window menu.
 pub const DEFAULT_GROUPS: [&[Tab]; 4] = [
     &[Tab::Color, Tab::Swatches, Tab::Palette],
     &[Tab::Layers, Tab::Channels, Tab::Brushes],
@@ -274,7 +271,6 @@ pub fn apply(dock: &mut DockState<Tab>, request: PanelRequest) {
                 }
             }
         }
-        PanelRequest::ExportPersona(on) => export_persona(dock, on),
         PanelRequest::Show(tab) => {
             if let Some(location) = dock.find_tab(&tab) {
                 let _ = dock.set_active_tab(location);
@@ -355,40 +351,6 @@ fn push_to_roomy_leaf(dock: &mut DockState<Tab>, tab: Tab, focused: bool) {
         }
         _ if focused => dock.push_to_focused_leaf(tab),
         _ => dock.push_to_first_leaf(tab),
-    }
-}
-
-/// The Export persona's panels: entering it puts the Export panel in a group of its own above
-/// the others (a group of the default arrangement has no room for a fourth title) and folds the
-/// Color group, which that persona hardly needs; leaving it closes that group again and opens
-/// the Color group. An Export panel the person put somewhere else is only brought to the front.
-fn export_persona(dock: &mut DockState<Tab>, on: bool) {
-    let alone = |dock: &DockState<Tab>| {
-        dock.main_surface().iter().any(|n| match n {
-            egui_dock::Node::Leaf(l) => l.tabs.as_slice() == [Tab::Export],
-            _ => false,
-        })
-    };
-    if on {
-        if let Some(location) = dock.find_tab(&Tab::Export) {
-            let _ = dock.set_active_tab(location);
-            unfold_group_of(dock, Tab::Export);
-            return;
-        }
-        let tree = dock.main_surface_mut();
-        if tree.is_empty() {
-            dock.push_to_first_leaf(Tab::Export);
-            return;
-        }
-        tree.split_above(NodeIndex::root(), 0.4, vec![Tab::Export]);
-        if let Some((index, false)) = leaf_of(dock, Tab::Color) {
-            set_folded(dock.main_surface_mut(), index, true);
-        }
-    } else if alone(dock) {
-        if let Some(location) = dock.find_tab(&Tab::Export) {
-            dock.remove_tab(location);
-        }
-        unfold_group_of(dock, Tab::Color);
     }
 }
 

@@ -287,7 +287,8 @@ mod tests {
     fn strokes_undo_as_before_and_pen_settings_stay_global() {
         let mut ui = pixel_ui();
         ui.settings.pen_size = true;
-        ui.settings.pen_curve = 1.7;
+        let soft = crate::pencurve::PressureCurve::from_power(1.7);
+        ui.settings.pen_size_curve = soft.clone();
         let layer = ui
             .api_dispatch("layer_add_pixel", serde_json::json!({"name": "Paint"}))
             .expect("layer")
@@ -308,9 +309,9 @@ mod tests {
         assert_eq!(ui.history.len() + 1, steps, "the stroke is one undo step");
         ui.redo();
         assert_eq!(ui.history.len(), steps);
-        assert!(ui.settings.pen_size && ui.settings.pen_curve == 1.7);
+        assert!(ui.settings.pen_size && ui.settings.pen_size_curve == soft);
         pick(&mut ui, Tool::Brush);
         assert_eq!(ui.brush.radius, 4.0);
-        assert!(ui.settings.pen_size && ui.settings.pen_curve == 1.7);
+        assert!(ui.settings.pen_size && ui.settings.pen_size_curve == soft);
     }
 }

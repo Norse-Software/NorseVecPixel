@@ -273,6 +273,152 @@ pub static SPECS: &[Spec] = &[
         destructive: false,
         handler: table_edit,
     },
+    Spec {
+        name: "table_style_list",
+        group: Group::Read,
+        summary: "List the table styles of the document.",
+        help: "A table style is a named look (lines, padding, header and banding fills, text \
+               look of header and body cells) that table_style_apply puts on a table.",
+        params: &[],
+        needs_doc: true,
+        changes_doc: false,
+        destructive: false,
+        handler: table_style_list,
+    },
+    Spec {
+        name: "table_style_save",
+        group: Group::Edit,
+        summary: "Make a table style from the look of a table.",
+        help: "Copies the lines, padding, header rows and fills, and the text look of the first \
+               header and body cell. Returns the style id for table_style_apply.",
+        params: &[
+            LAYER,
+            Param::req("name", Ty::Str, "Name of the style (made unique if taken)."),
+        ],
+        needs_doc: true,
+        changes_doc: true,
+        destructive: false,
+        handler: table_style_save,
+    },
+    Spec {
+        name: "table_style_apply",
+        group: Group::Edit,
+        summary: "Apply a table style to a table.",
+        help: "Sets lines, padding, header rows, fills and the text look of every cell. Single \
+               cell fills are reset; the text and the grid are kept. One undo step.",
+        params: &[
+            LAYER,
+            Param::req(
+                "style",
+                Ty::Str,
+                "Style id (from table_style_list) or its name.",
+            ),
+        ],
+        needs_doc: true,
+        changes_doc: true,
+        destructive: false,
+        handler: table_style_apply,
+    },
+    Spec {
+        name: "table_style_delete",
+        group: Group::Edit,
+        summary: "Delete a table style (tables keep the look they got from it).",
+        help: "",
+        params: &[Param::req(
+            "style",
+            Ty::Str,
+            "Style id (from table_style_list) or its name.",
+        )],
+        needs_doc: true,
+        changes_doc: true,
+        destructive: true,
+        handler: table_style_delete,
+    },
+    Spec {
+        name: "table_sort",
+        group: Group::Edit,
+        summary: "Sort the rows of a table by one column.",
+        help: "Numbers sort as numbers, dates (2026-12-11, 11.12.2026) as dates, other text \
+               alphabetically with digits compared as numbers; empty cells go last. Header rows \
+               stay on top. Refused for rows with merged cells. Formulas move with their row \
+               and keep their references as written.",
+        params: &[
+            LAYER,
+            Param::req(
+                "column",
+                Ty::Int { min: 0, max: 49 },
+                "Column to sort by (from 0).",
+            ),
+            Param::opt("descending", Ty::Bool, "Largest first. Default false."),
+        ],
+        needs_doc: true,
+        changes_doc: true,
+        destructive: false,
+        handler: table_sort,
+    },
+    Spec {
+        name: "table_formula",
+        group: Group::Edit,
+        summary: "Put a formula in a table cell, or take it out.",
+        help: "Formulas: numbers, cell references (B2, ranges B2:B9), + - * / and brackets, and \
+               SUM, AVERAGE, MIN, MAX, COUNT, ROUND(x, places), ABS. The cell shows the value; \
+               errors show as #REF!, #DIV/0!, #CYCLE!, #VALUE!, #NAME? or #ERROR!. An empty \
+               formula removes it and keeps the value as text.",
+        params: &[
+            LAYER,
+            Param::req("row", Ty::Int { min: 0, max: 199 }, "Row (from 0)."),
+            Param::req("column", Ty::Int { min: 0, max: 49 }, "Column (from 0)."),
+            Param::req(
+                "formula",
+                Ty::Str,
+                "For example =SUM(B2:B9); empty removes it.",
+            ),
+        ],
+        needs_doc: true,
+        changes_doc: true,
+        destructive: false,
+        handler: table_formula,
+    },
+    Spec {
+        name: "table_split",
+        group: Group::Edit,
+        summary: "Split a table whose rows do not fit into pieces that continue in new tables.",
+        help: "Give `frames` (layers, in order; the first is the frame the table sits in and \
+               only gives its room, each other one receives the next piece at its top-left \
+               corner) or a `height` for every piece (pieces then go side by side, `gap` apart). \
+               The header rows repeat on every piece unless repeat_header is false. Cuts fall \
+               between rows only, never through a merged cell; formulas are written out as \
+               values. One undo step; the pieces are separate tables afterwards.",
+        params: &[
+            LAYER,
+            Param::opt("frames", Ty::Layers, "Frames to flow through."),
+            Param::opt(
+                "height",
+                Ty::Num {
+                    min: 20.0,
+                    max: 100000.0,
+                },
+                "Room of every piece when no frames are given.",
+            ),
+            Param::opt(
+                "gap",
+                Ty::Num {
+                    min: 0.0,
+                    max: 10000.0,
+                },
+                "Space between pieces placed side by side. Default 40.",
+            ),
+            Param::opt(
+                "repeat_header",
+                Ty::Bool,
+                "Repeat the header rows. Default true.",
+            ),
+        ],
+        needs_doc: true,
+        changes_doc: true,
+        destructive: false,
+        handler: table_split,
+    },
 ];
 
 fn layer(ui: &Ui, a: &Args) -> Result<LayerId, ApiError> {
@@ -423,6 +569,13 @@ fn table_describe(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
                 .collect()
         })
         .collect();
+    let formulas: Vec<_> = (0..t.rows())
+        .flat_map(|r| (0..t.cols()).map(move |c| (r, c)))
+        .filter_map(|(r, c)| {
+            let f = t.cell(r, c)?.formula.as_ref()?;
+            Some(json!({"row": r, "column": c, "formula": f}))
+        })
+        .collect();
     Ok(Out::json(json!({
         "rows": t.rows(),
         "columns": t.cols(),
@@ -430,6 +583,7 @@ fn table_describe(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
         "border_width": t.border_width,
         "padding": t.padding,
         "cells": cells,
+        "formulas": formulas,
     })))
 }
 
@@ -600,4 +754,142 @@ fn table_edit(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
         })
     })?;
     Ok(Out::ok("done"))
+}
+
+/// A style named by id or by name.
+fn style_arg(ui: &Ui, a: &Args) -> Result<u32, ApiError> {
+    let key = a.text("style").unwrap_or("").trim();
+    let sheet = ui.doc.styles();
+    if let Ok(n) = key.parse::<u32>()
+        && sheet.table_style(n).is_some()
+    {
+        return Ok(n);
+    }
+    sheet
+        .table_style_named(key)
+        .map(|s| s.id)
+        .ok_or_else(|| ApiError::new(format!("no table style \"{key}\"; see table_style_list")))
+}
+
+fn table_style_list(ui: &mut Ui, _a: &Args) -> Result<Out, ApiError> {
+    let list: Vec<_> = ui
+        .doc
+        .styles()
+        .tables
+        .iter()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "name": s.name,
+                "header_rows": s.header_rows,
+                "border_width": s.border_width,
+                "padding": s.padding,
+            })
+        })
+        .collect();
+    Ok(Out::json(json!({ "styles": list })))
+}
+
+fn table_style_save(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
+    let id = layer(ui, a)?;
+    table_of(ui, id)?;
+    let name = a.text("name").unwrap_or("Table style").to_string();
+    let mut made = None;
+    ui.api_run(|ui| made = ui.table_style_from(id, &name))?;
+    let sid = made.ok_or_else(|| ApiError::new("the style was not made"))?;
+    Ok(Out::json(json!({ "style": sid })))
+}
+
+fn table_style_apply(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
+    let id = layer(ui, a)?;
+    table_of(ui, id)?;
+    let sid = style_arg(ui, a)?;
+    ui.api_run(|ui| {
+        ui.table_style_apply(id, sid);
+    })?;
+    Ok(Out::ok("applied"))
+}
+
+fn table_style_delete(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
+    let sid = style_arg(ui, a)?;
+    ui.api_run(|ui| {
+        ui.table_style_delete(sid);
+    })?;
+    Ok(Out::ok("deleted"))
+}
+
+fn table_sort(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
+    let id = layer(ui, a)?;
+    table_of(ui, id)?;
+    let col = a.int("column").unwrap_or(0) as usize;
+    let desc = a.flag("descending").unwrap_or(false);
+    ui.api_run(|ui| {
+        ui.sort_table(id, col, !desc);
+    })?;
+    Ok(Out::ok("sorted"))
+}
+
+fn table_formula(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
+    let id = layer(ui, a)?;
+    let t = table_of(ui, id)?;
+    let (r, c) = (
+        a.int("row").unwrap_or(0) as usize,
+        a.int("column").unwrap_or(0) as usize,
+    );
+    if r >= t.rows() || c >= t.cols() {
+        return Err(ApiError::new(format!(
+            "the table has {} rows and {} columns (counting from 0)",
+            t.rows(),
+            t.cols()
+        )));
+    }
+    let f = a.text("formula").unwrap_or("").trim().to_string();
+    if f.chars().count() > nvp_core::tablecalc::MAX_FORMULA_LEN {
+        return Err(ApiError::new(format!(
+            "a formula may have at most {} characters",
+            nvp_core::tablecalc::MAX_FORMULA_LEN
+        )));
+    }
+    ui.api_run(|ui| {
+        ui.set_cell_formula(id, r, c, (!f.is_empty()).then_some(f.as_str()));
+    })?;
+    let shown = ui
+        .doc
+        .table(id)
+        .and_then(|t| t.cell(r, c))
+        .map(|x| x.text.text.clone())
+        .unwrap_or_default();
+    Ok(Out::json(json!({ "value": shown })))
+}
+
+fn table_split(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
+    let id = layer(ui, a)?;
+    table_of(ui, id)?;
+    let frames = if a.has("frames") {
+        a.layers(ui, "frames")?
+    } else {
+        Vec::new()
+    };
+    let spec = crate::tablefeat::SplitSpec {
+        frames,
+        height: a.num("height").map(|h| h as f32),
+        gap: a.num("gap").unwrap_or(40.0) as f32,
+        repeat_header: a.flag("repeat_header").unwrap_or(true),
+    };
+    let mut report = None;
+    let mut error = None;
+    ui.api_run(|ui| match ui.split_table(id, &spec) {
+        Ok(r) => report = Some(r),
+        Err(e) => error = Some(e),
+    })?;
+    if let Some(e) = error {
+        return Err(ApiError::new(e));
+    }
+    let r = report.ok_or_else(|| ApiError::new("the table was not split"))?;
+    Ok(Out::json(json!({
+        "layers": r.layers.iter().map(|l| l.0).collect::<Vec<_>>(),
+        "pieces": r.layers.len(),
+        "too_tall_rows": r.forced,
+        "formulas_written_as_values": r.frozen_formulas,
+    })))
 }

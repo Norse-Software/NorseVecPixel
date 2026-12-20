@@ -34,6 +34,7 @@ impl Ui {
         if !self.has_document {
             return;
         }
+        let mut svg = None;
         let (clip, picture) = match self.selection_clip() {
             Some(c) => c,
             None => {
@@ -42,7 +43,11 @@ impl Ui {
                     self.message = Some("Select a layer to copy".into());
                     return;
                 }
-                let picture = if self.clip_backend.available() {
+                // Vector layers go out as SVG (one type per copy), everything else as a picture.
+                if self.clip_backend.available() && self.settings.clipboard_vector {
+                    svg = crate::sysclip::svg_of_layers(&self.doc, &ids, self.fonts.get());
+                }
+                let picture = if self.clip_backend.available() && svg.is_none() {
                     crate::sysclip::picture_of_layers(&self.doc, &ids)
                 } else {
                     None
@@ -62,9 +67,17 @@ impl Ui {
         // A clipboard holds one kind of data: the picture for other programs when it can be
         // offered, else the marker text that lets another window of this program paste.
         self.clip_image_hash = None;
-        if !self.offer_picture(picture)
-            && let Some(ctx) = &self.egui_ctx
-        {
+        let offered_svg = self.offer_svg(svg.clone());
+        let offered = offered_svg || {
+            // SVG refused by the tool: fall back to the picture of the layers.
+            let ids = self.selection();
+            let picture = match (picture, svg.is_some()) {
+                (None, true) => crate::sysclip::picture_of_layers(&self.doc, &ids),
+                (p, _) => p,
+            };
+            self.offer_picture(picture)
+        };
+        if !offered && let Some(ctx) = &self.egui_ctx {
             ctx.copy_text(token);
         }
         self.write_clip_file(&clip);
@@ -81,9 +94,14 @@ impl Ui {
         }
         self.selection_clip_made = false;
         self.message = Some(format!(
-            "{} {n} layer{}",
+            "{} {n} layer{}{}",
             if cut { "Cut" } else { "Copied" },
-            if n == 1 { "" } else { "s" }
+            if n == 1 { "" } else { "s" },
+            if offered_svg {
+                " (as SVG for other programs)"
+            } else {
+                ""
+            }
         ));
     }
 

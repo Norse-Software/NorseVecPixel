@@ -179,7 +179,7 @@ impl Ui {
     }
 
     /// Folds the undo steps made since `before` into one.
-    fn fold_steps(&mut self, before: usize, label: &str) {
+    pub(crate) fn fold_steps(&mut self, before: usize, label: &str) {
         let made = self.history.len().saturating_sub(before);
         if made > 1 {
             let cmds = self.history.take_last(made);

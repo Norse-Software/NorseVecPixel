@@ -299,6 +299,7 @@ pub(super) fn warp_points(w: &Warp) -> Vec<f32> {
     match &w.kind {
         WarpKind::Perspective { corners } => corners.iter().flatten().copied().collect(),
         WarpKind::Mesh { points, .. } => points.iter().flatten().copied().collect(),
+        WarpKind::Triangles { posed, .. } => posed.iter().flatten().copied().collect(),
     }
 }
 
@@ -330,6 +331,11 @@ fn warp_set(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
                 )));
             }
             *points = pts;
+        }
+        WarpKind::Triangles { .. } => {
+            return Err(ApiError::new(
+                "this layer is bent by puppet pins: move them with puppet_pin_move",
+            ));
         }
     }
     if !warp.is_valid() {

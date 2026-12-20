@@ -1,0 +1,31 @@
+# Prepared, untested PKGBUILD (set the source to the real release tarball once the repository is public).
+pkgname=norsevecpixel
+pkgver=26.12.4
+pkgrel=1
+pkgdesc='Modular graphics editor (vector, pixel, layout)'
+arch=('x86_64')
+url='https://github.com/Norse-Software/NorseVecPixel'
+license=('MIT')
+depends=('vulkan-icd-loader' 'fontconfig' 'libxkbcommon' 'wayland')
+makedepends=('cargo')
+optdepends=('xdg-desktop-portal: system file dialogs')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver-alpha.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "NorseVecPixel-$pkgver-alpha"
+  cargo build --release --locked -p nvp-app
+}
+
+package() {
+  cd "NorseVecPixel-$pkgver-alpha"
+  install -Dm755 target/release/norsevecpixel "$pkgdir/usr/bin/norsevecpixel"
+  install -Dm644 assets/no.norsesoftware.norsevecpixel.desktop "$pkgdir/usr/share/applications/no.norsesoftware.norsevecpixel.desktop"
+  install -Dm644 assets/no.norsesoftware.norsevecpixel.metainfo.xml "$pkgdir/usr/share/metainfo/no.norsesoftware.norsevecpixel.metainfo.xml"
+  install -Dm644 assets/no.norsesoftware.norsevecpixel.mime.xml "$pkgdir/usr/share/mime/packages/no.norsesoftware.norsevecpixel.xml"
+  install -Dm644 assets/icon/norsevecpixel.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/no.norsesoftware.norsevecpixel.png"
+  install -Dm644 assets/icons/own/app.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/no.norsesoftware.norsevecpixel.svg"
+  install -Dm644 packaging/man/norsevecpixel.1 "$pkgdir/usr/share/man/man1/norsevecpixel.1"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/norsevecpixel/LICENSE"
+  install -Dm644 assets/THIRD_PARTY_NOTICES.txt "$pkgdir/usr/share/doc/norsevecpixel/THIRD_PARTY_NOTICES.txt"
+}

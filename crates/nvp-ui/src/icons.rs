@@ -141,6 +141,8 @@ icons! {
     Save => "save",
     SaveAs => "save-as",
     Scissors => "scissors",
+    PuppetPin => "puppet-pin",
+    Bone => "bone",
     Shape => "shape",
     ShapeBuilder => "shape-builder",
     SharpenBrush => "sharpen-brush",
@@ -167,7 +169,7 @@ pub fn set_pixels_per_point(ppp: f32) {
     }
 }
 
-fn pixels_per_point() -> f32 {
+pub(crate) fn pixels_per_point() -> f32 {
     f32::from_bits(PIXELS_PER_POINT.load(Ordering::Relaxed))
 }
 
@@ -285,6 +287,8 @@ impl Tool {
             Tool::Slice => Icon::Slice,
             Tool::Knife => Icon::Knife,
             Tool::Scissors => Icon::Scissors,
+            Tool::Pin => Icon::PuppetPin,
+            Tool::Bone => Icon::Bone,
             Tool::QuickSelect => Icon::QuickSelect,
             Tool::Perspective => Icon::Perspective,
             Tool::MeshWarp => Icon::MeshWarp,

@@ -89,6 +89,16 @@ impl Ui {
                 self.color_model = crate::colorui::ColorModel::Lab;
                 self.color_mode = crate::colorui::ColorMode::Sliders;
             }
+            if setup.mode != ColorMode::Lab
+                && self.doc.colour().mode == ColorMode::Lab
+                && matches!(
+                    self.color_model,
+                    crate::colorui::ColorModel::Lab | crate::colorui::ColorModel::Lch
+                )
+            {
+                // Leaving Lab: the panel goes back to its ordinary sliders.
+                self.color_model = crate::colorui::ColorModel::Hsl;
+            }
             self.exec(SetColour::new(setup));
         }
     }
@@ -332,6 +342,9 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
                 }
             });
             ui.weak("Without a monitor profile the screen is taken as sRGB.");
+            crate::sceneui::section(ui, app);
+            // The section sets the working space itself (an undo step of its own).
+            setup.scene = app.doc.colour().scene;
         });
     if clear_proof {
         setup.proof = None;
@@ -534,5 +547,23 @@ mod tests {
         assert!(on.simulate.is_some() && off.simulate.is_none());
         toggle_gamut(&mut ui);
         assert!(ui.doc.colour().gamut_warning);
+    }
+
+    #[test]
+    fn leaving_lab_takes_the_colour_panel_off_its_lab_sliders() {
+        let mut ui = Ui::new();
+        let mut setup = ui.doc.colour().clone();
+        setup.mode = ColorMode::Lab;
+        ui.set_colour_setup(setup.clone());
+        assert_eq!(ui.color_model, crate::colorui::ColorModel::Lab);
+        setup.mode = ColorMode::Rgb;
+        ui.set_colour_setup(setup);
+        assert_eq!(ui.color_model, crate::colorui::ColorModel::Hsl);
+        // A person's own choice of Lch in another mode is left alone.
+        ui.color_model = crate::colorui::ColorModel::Lch;
+        let mut gray = ui.doc.colour().clone();
+        gray.mode = ColorMode::Gray;
+        ui.set_colour_setup(gray);
+        assert_eq!(ui.color_model, crate::colorui::ColorModel::Lch);
     }
 }

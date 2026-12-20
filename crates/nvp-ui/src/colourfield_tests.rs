@@ -268,7 +268,7 @@ fn the_right_click_menu_works_in_the_hex_field_of_the_colour_popup() {
 // ------------------------------------------------------------------ text colour
 
 /// The canvas, the Text window and the Text tool's options bar, as the program draws them.
-fn text_ui(ui: &mut Ui) -> impl FnMut(&mut egui::Ui) + '_ {
+pub(crate) fn text_ui(ui: &mut Ui) -> impl FnMut(&mut egui::Ui) + '_ {
     move |root| {
         let ctx = root.ctx().clone();
         crate::textui::typing(&ctx, ui);
@@ -322,7 +322,7 @@ fn picture_has(ui: &Ui, id: nvp_core::LayerId, c: [u8; 3]) -> bool {
 }
 
 /// Types `code` into the Text window's hex field and presses Enter.
-fn type_in_text_window(rig: &mut Rig, ui: &mut Ui, code: &str) {
+pub(crate) fn type_in_text_window(rig: &mut Rig, ui: &mut Ui, code: &str) {
     // The window is laid out in its first frames (and placed by its anchor after that).
     for _ in 0..3 {
         rig.frame(vec![], &mut text_ui(ui));
@@ -536,7 +536,7 @@ fn colour_settings_are_srgb_numbers_as_shown() {
 }
 
 /// The Layer Effects window, with the program's once-a-frame settling of live edits.
-fn fx_ui(ui: &mut Ui) -> impl FnMut(&mut egui::Ui) + '_ {
+pub(crate) fn fx_ui(ui: &mut Ui) -> impl FnMut(&mut egui::Ui) + '_ {
     move |root| {
         let ctx = root.ctx().clone();
         ui.settle_live_edits(&ctx);
@@ -544,7 +544,7 @@ fn fx_ui(ui: &mut Ui) -> impl FnMut(&mut egui::Ui) + '_ {
     }
 }
 
-fn glow_colour(ui: &Ui, id: nvp_core::LayerId) -> [f32; 3] {
+pub(crate) fn glow_colour(ui: &Ui, id: nvp_core::LayerId) -> [f32; 3] {
     match ui.doc.effects(id).and_then(|e| e.slot("outer_glow")) {
         Some(nvp_core::Filter::OuterGlow { color, .. }) => color,
         other => panic!("no outer glow: {other:?}"),
@@ -552,7 +552,7 @@ fn glow_colour(ui: &Ui, id: nvp_core::LayerId) -> [f32; 3] {
 }
 
 /// A text layer with an outer glow, selected, and the Layer Effects window open.
-fn glowing() -> (Ui, nvp_core::LayerId) {
+pub(crate) fn glowing() -> (Ui, nvp_core::LayerId) {
     let mut ui = crate::textclick_tests::with_fonts();
     let id = crate::textclick_tests::text_layer(&mut ui, "Glow");
     ui.select_only(id);
@@ -564,7 +564,11 @@ fn glowing() -> (Ui, nvp_core::LayerId) {
 }
 
 /// Opens the colour popup of `button` and returns where its own hex field is.
-fn open_popup(rig: &mut Rig, button: &str, draw: &mut dyn FnMut(&mut egui::Ui)) -> egui::Rect {
+pub(crate) fn open_popup(
+    rig: &mut Rig,
+    button: &str,
+    draw: &mut dyn FnMut(&mut egui::Ui),
+) -> egui::Rect {
     let b = rig.find(button);
     let row_hex = rig.find("Hex colour");
     rig.click(b.center(), draw);

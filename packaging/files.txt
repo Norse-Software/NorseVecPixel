@@ -1,0 +1,11 @@
+# Install list shared by every package recipe in this folder: <source in the repository> <destination below the prefix>
+# Binary: target/release/norsevecpixel -> bin/norsevecpixel (not listed here, built by cargo).
+# tools/packaging/check.sh fails when a recipe stops installing one of these or when assets/ and these lists diverge.
+assets/no.norsesoftware.norsevecpixel.desktop share/applications/no.norsesoftware.norsevecpixel.desktop
+assets/no.norsesoftware.norsevecpixel.metainfo.xml share/metainfo/no.norsesoftware.norsevecpixel.metainfo.xml
+assets/no.norsesoftware.norsevecpixel.mime.xml share/mime/packages/no.norsesoftware.norsevecpixel.xml
+assets/icon/norsevecpixel.png share/icons/hicolor/256x256/apps/no.norsesoftware.norsevecpixel.png
+assets/icons/own/app.svg share/icons/hicolor/scalable/apps/no.norsesoftware.norsevecpixel.svg
+packaging/man/norsevecpixel.1 share/man/man1/norsevecpixel.1
+LICENSE share/licenses/norsevecpixel/LICENSE
+assets/THIRD_PARTY_NOTICES.txt share/doc/norsevecpixel/THIRD_PARTY_NOTICES.txt

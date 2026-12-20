@@ -7,12 +7,15 @@ use std::fmt;
 mod compositor;
 mod context;
 mod detailplan;
+mod particles;
 mod present;
+mod puppet;
 mod stack;
+mod sticker;
 
 pub use compositor::{
-    AdaptiveRes, Compositor, DetailPicture, DetailPiece, DetailView, INTERACTION_FRAME_BUDGET_MS,
-    InteractionReport,
+    AdaptiveRes, BoundedPasses, Compositor, DetailPicture, DetailPiece, DetailView, FramePipes,
+    FrameReader, INTERACTION_FRAME_BUDGET_MS, InteractionReport, frame_texture,
 };
 pub use context::GpuContext;
 pub use detailplan::{

@@ -36,6 +36,10 @@ pub struct Category {
     pub presets: &'static [Preset],
 }
 
+/// The category whose tiles make a meme from a layout (`memeui::LAYOUTS`) instead of an empty
+/// page.
+pub const MEME_CATEGORY: &str = "Meme";
+
 pub const CATEGORIES: &[Category] = &[
     Category {
         name: "Web and social",
@@ -51,6 +55,16 @@ pub const CATEGORIES: &[Category] = &[
             p("Profile picture", 400.0, 400.0, Unit::Px, 72.0),
             p("Favicon", 512.0, 512.0, Unit::Px, 72.0),
             p("App icon", 1024.0, 1024.0, Unit::Px, 72.0),
+        ],
+    },
+    Category {
+        name: MEME_CATEGORY,
+        presets: &[
+            p("Top and bottom", 1200.0, 1200.0, Unit::Px, 72.0),
+            p("Caption bar above", 1200.0, 1500.0, Unit::Px, 72.0),
+            p("Two rows: picture and text", 1200.0, 1200.0, Unit::Px, 72.0),
+            p("Four panels", 1200.0, 1200.0, Unit::Px, 72.0),
+            p("Side by side", 1600.0, 900.0, Unit::Px, 72.0),
         ],
     },
     Category {
@@ -499,11 +513,16 @@ fn tile(
         Stroke::new(1.0, crate::theme::tokens().field_edge_hover),
         egui::StrokeKind::Inside,
     );
-    painter.text(
-        egui::pos2(rect.center().x, rect.bottom() - 28.0),
-        Align2::CENTER_CENTER,
-        name,
-        FontId::proportional(13.0),
+    // A name longer than the tile is cut with an ellipsis (it used to run into the next
+    // tile's name); the whole name shows on hover.
+    let galley = tile_name(ui, name, rect.width() - 8.0, name_colour);
+    let elided = galley.elided;
+    painter.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.bottom() - 28.0 - galley.size().y / 2.0,
+        ),
+        galley,
         name_colour,
     );
     painter.text(
@@ -513,7 +532,42 @@ fn tile(
         FontId::proportional(10.5),
         size_colour,
     );
-    response
+    if elided {
+        response.on_hover_text(name)
+    } else {
+        response
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn tile_name_for_test(
+    ui: &egui::Ui,
+    name: &str,
+    width: f32,
+    colour: egui::Color32,
+) -> std::sync::Arc<egui::Galley> {
+    tile_name(ui, name, width, colour)
+}
+
+/// A tile's name laid out on one line of at most `width` points, cut with an ellipsis.
+fn tile_name(
+    ui: &egui::Ui,
+    name: &str,
+    width: f32,
+    colour: egui::Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        name.to_string(),
+        egui::FontId::proportional(13.0),
+        colour,
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: width,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('\u{2026}'),
+    };
+    ui.fonts_mut(|f| f.layout_job(job))
 }
 
 /// A category on the left of the dialog: a full-width 30 pt row, the chosen one in the neutral
@@ -627,6 +681,19 @@ const FOOTER: f32 = 2.0 * crate::theme::SPACE_LG + 1.0 + crate::dialogshell::FOO
 /// Makes the document the dialog describes. It opens in a new tab, so unsaved work in the open
 /// document is never touched.
 pub fn finish_create(app: &mut crate::app::Ui, dialog: &mut NewDocDialog) -> bool {
+    // A tile of the Meme category makes a meme of that layout.
+    if let Some((cat, name)) = &dialog.picked
+        && cat == MEME_CATEGORY
+    {
+        app.new_confirmed = false;
+        return match app.meme_new(name) {
+            Ok(_) => true,
+            Err(e) => {
+                dialog.error = Some(e);
+                false
+            }
+        };
+    }
     match dialog.settings.create() {
         Ok(doc) => {
             let (w, h) = doc.canvas_size();
@@ -686,8 +753,8 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
         ui.set_max_height(height);
         let subtitle = dialog
             .startup
-            .then_some("Pick up where you left off, or choose a size to begin");
-        cancel |= crate::dialogshell::title_row_with(ui, "New Document", subtitle, true, |ui| {
+            .then_some(nvp_i18n::tr("newdoc-subtitle-start"));
+        cancel |= crate::dialogshell::title_row_with(ui, nvp_i18n::tr("newdoc-title"), subtitle, true, |ui| {
             // The icon and the wordmark stand at the right edge.
             crate::recentui::logo(ui, if compact { 32.0 } else { 44.0 });
             ui.add_space(6.0);
@@ -735,12 +802,12 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
                     let searched = ui
                         .add_field(
                             egui::TextEdit::singleline(&mut dialog.search)
-                                .hint_text("Search sizes")
+                                .hint_text(nvp_i18n::tr("newdoc-search"))
                                 .desired_width(gallery)
                                 .vertical_align(egui::Align::Center)
                                 .min_size(egui::vec2(0.0, crate::theme::CONTROL)),
                         )
-                        .named("Search")
+                        .named(nvp_i18n::tr("newdoc-search-name"))
                         .changed();
                     ui.add_space(4.0);
                     let needle = dialog.search.trim().to_lowercase();
@@ -844,7 +911,7 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
                     let title = dialog
                         .picked
                         .as_ref()
-                        .map_or("Custom size".to_string(), |(_, n)| n.clone());
+                        .map_or(nvp_i18n::tr("newdoc-custom-size").to_string(), |(_, n)| n.clone());
                     ui.label(RichText::new(title).font(crate::uifont::medium(ui.ctx(), crate::theme::TEXT_TITLE)));
                     ui.add_space(6.0);
                     let s = &mut dialog.settings;
@@ -853,11 +920,14 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
                         .num_columns(2)
                         .spacing([10.0, 8.0])
                         .show(ui, |ui| {
-                            ui.label("Orientation");
+                            ui.label(nvp_i18n::tr("newdoc-orientation"));
                             crate::menus::segmented_track(ui, |ui| {
                                 let portrait = s.is_portrait();
                                 for (name, on, want) in
-                                    [("Portrait", portrait, true), ("Landscape", !portrait, false)]
+                                    [
+                                        (nvp_i18n::tr("newdoc-portrait"), portrait, true),
+                                        (nvp_i18n::tr("newdoc-landscape"), !portrait, false),
+                                    ]
                                 {
                                     let t = crate::theme::tokens();
                                     let text = RichText::new(name)
@@ -869,7 +939,7 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
                             });
                             ui.end_row();
 
-                            ui.label("Units");
+                            ui.label(nvp_i18n::tr("newdoc-units"));
                             let current = UNITS
                                 .iter()
                                 .find(|(u, _)| *u == s.unit)
@@ -883,17 +953,17 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
                                         }
                                     }
                                 })
-                                .named("Units");
+                                .named(nvp_i18n::tr("newdoc-units"));
                             ui.end_row();
 
-                            ui.label("Resolution");
+                            ui.label(nvp_i18n::tr("newdoc-resolution"));
                             crate::theme::combo_field(ui, |ui| {
                                 // One width for "72 dpi" and "1200 dpi".
                                 ui.spacing_mut().interact_size.x = SIZE_FIELD;
                                 let mut dpi = s.dpi;
                                 if ui
                                     .add(egui::DragValue::new(&mut dpi).range(1.0..=2400.0).suffix(" dpi"))
-                                    .named("Resolution")
+                                    .named(nvp_i18n::tr("newdoc-resolution"))
                                     .changed()
                                 {
                                     s.set_dpi(dpi);
@@ -914,7 +984,7 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
 
                             let decimals = if s.unit == Unit::Px { 0 } else { 2 };
                             let suffix = format!(" {}", unit_suffix(s.unit));
-                            ui.label("Page size");
+                            ui.label(nvp_i18n::tr("newdoc-page-size"));
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 // Fields of one width whatever they hold ("1080 px" or
@@ -931,13 +1001,13 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
                                             .suffix(suffix.clone()),
                                     )
                                     .named("Page width")
-                                    .on_hover_text("Width")
+                                    .on_hover_text(nvp_i18n::tr("newdoc-width"))
                                     .changed()
                                 {
                                     s.set_width(w);
                                 }
                                 link_toggle(ui, &mut s.lock_aspect)
-                                    .on_hover_text("Keep the proportions when one side changes");
+                                    .on_hover_text(nvp_i18n::tr("newdoc-keep-proportions"));
                                 let mut h = s.height;
                                 if ui
                                     .add_field(
@@ -948,7 +1018,7 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
                                             .suffix(suffix),
                                     )
                                     .named("Page height")
-                                    .on_hover_text("Height")
+                                    .on_hover_text(nvp_i18n::tr("newdoc-height"))
                                     .changed()
                                 {
                                     s.set_height(h);
@@ -956,7 +1026,7 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
                             });
                             ui.end_row();
 
-                            ui.label("Colour format");
+                            ui.label(nvp_i18n::tr("newdoc-colour-format"));
                             egui::ComboBox::from_id_salt("new_doc_depth")
                                 .selected_text(match s.depth {
                                     nvp_core::Depth::U8 => "RGB / 8 bit",
@@ -970,10 +1040,10 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
                                     ui.selectable_value(&mut s.depth, nvp_core::Depth::F32, "RGB / 32 bit float (HDR)")
                                         .on_hover_text("Linear light with values above white, for photos with a big range and for lighting effects; uses four times the memory");
                                 })
-                                .named("Colour format");
+                                .named(nvp_i18n::tr("newdoc-colour-format"));
                             ui.end_row();
 
-                            ui.label("Colour profile");
+                            ui.label(nvp_i18n::tr("newdoc-colour-profile"));
                             ui.label(RichText::new("sRGB").color(crate::theme::tokens().text_dim))
                                 .on_hover_text(
                                     "New documents are sRGB; Document > Colour Mode sets a print \
@@ -983,24 +1053,23 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
 
                             // A short label: the longest one sets the width of the label column,
                             // and the page size row (two fields and the link) must fit beside it.
-                            ui.label("Transparent");
-                            crate::theme::toggle_switch(ui, &mut s.transparent).named("Transparent background");
+                            ui.label(nvp_i18n::tr("newdoc-transparent"));
+                            crate::theme::toggle_switch(ui, &mut s.transparent).named(nvp_i18n::tr("newdoc-transparent-name"));
                             ui.end_row();
                         });
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(
-                            "Pages, margins and bleed are set up in the Pages panel once the \
-                             document is open.",
-                        )
+                        RichText::new(nvp_i18n::tr("newdoc-pages-note"))
                         .color(crate::theme::tokens().text_faint),
                     );
                     ui.add_space(8.0);
                     match s.size_px() {
                         Ok((w, h)) => {
-                            ui.label(format!(
-                                "{w} x {h} px   ({:.1} megapixels)",
-                                f64::from(w) * f64::from(h) / 1.0e6
+                            ui.label(nvp_i18n::tr!(
+                                "newdoc-size-line",
+                                width = w,
+                                height = h,
+                                megapixels = nvp_i18n::number(f64::from(w) * f64::from(h) / 1.0e6, 1)
                             ));
                         }
                         Err(e) => {
@@ -1017,18 +1086,19 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
                 ui,
                 |ui| {
                     ui.label(
-                        RichText::new("Save this size as").color(crate::theme::tokens().text_dim),
+                        RichText::new(nvp_i18n::tr("newdoc-save-size-as"))
+                            .color(crate::theme::tokens().text_dim),
                     );
                     ui.add_field(
                         egui::TextEdit::singleline(&mut dialog.save_name)
-                            .hint_text("Preset name")
+                            .hint_text(nvp_i18n::tr("newdoc-preset-name"))
                             .desired_width(180.0)
                             .vertical_align(egui::Align::Center)
                             .min_size(egui::vec2(0.0, crate::dialogshell::FOOTER_HEIGHT)),
                     )
-                    .named("Save this size as");
+                    .named(nvp_i18n::tr("newdoc-save-size-as"));
                     if ui
-                        .add(crate::dialogshell::secondary_button("Save to My Presets"))
+                        .add(crate::dialogshell::secondary_button(nvp_i18n::tr("newdoc-save-preset")))
                         .clicked()
                     {
                         save_preset = true;
@@ -1036,13 +1106,13 @@ pub fn show(ctx: &egui::Context, app: &mut crate::app::Ui) {
                 },
                 |ui| {
                     if ui
-                        .add(crate::dialogshell::primary_button("Create Document"))
+                        .add(crate::dialogshell::primary_button(nvp_i18n::tr("newdoc-create")))
                         .clicked()
                     {
                         create = true;
                     }
                     if ui
-                        .add(crate::dialogshell::secondary_button("Cancel"))
+                        .add(crate::dialogshell::secondary_button(nvp_i18n::tr("newdoc-cancel")))
                         .clicked()
                     {
                         cancel = true;
@@ -1252,7 +1322,8 @@ mod tests {
     fn screens_and_social_media_come_first_and_paper_comes_last() {
         let names: Vec<&str> = CATEGORIES.iter().map(|c| c.name).collect();
         assert_eq!(names[0], "Web and social");
-        assert_eq!(names[1], "Screen");
+        assert_eq!(names[1], MEME_CATEGORY);
+        assert_eq!(names[2], "Screen");
         assert_eq!(*names.last().expect("categories"), "Print");
         assert!(
             names.iter().position(|n| *n == "Print") > names.iter().position(|n| *n == "Photo"),

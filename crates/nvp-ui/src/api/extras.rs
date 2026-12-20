@@ -130,6 +130,11 @@ pub static SPECS: &[Spec] = &[
             ),
             Param::opt("snap_to_canvas", Ty::Bool, "Snap to page edges and centre."),
             Param::opt(
+                "snap_to_spacing",
+                Ty::Bool,
+                "Snap to equal gaps between neighbouring layers while the Move tool drags.",
+            ),
+            Param::opt(
                 "theme",
                 Ty::Enum(&["system", "dark", "light", "high_contrast"]),
                 "Interface look.",
@@ -241,9 +246,17 @@ fn plugin_list(ui: &mut Ui, _a: &Args) -> Result<Out, ApiError> {
                     })
                 })
                 .collect();
+            let granted: Vec<&str> = crate::api::Group::ALL
+                .into_iter()
+                .filter(|g| *g != crate::api::Group::Read && ui.plugin_groups(m) & g.bit() != 0)
+                .map(crate::api::Group::key)
+                .collect();
             Some(json!({
                 "id": m.id, "name": m.name, "version": m.version,
                 "ready": matches!(p.status, nvp_plugin::Status::Ready),
+                "interface": p.abi,
+                "permissions": m.permissions,
+                "granted": granted,
                 "commands": commands,
             }))
         })
@@ -320,6 +333,7 @@ fn settings_get(ui: &mut Ui, _a: &Args) -> Result<Out, ApiError> {
         "snap_to_grid": s.aids.snap.to_grid,
         "snap_to_layers": s.aids.snap.to_layers,
         "snap_to_canvas": s.aids.snap.to_canvas,
+        "snap_to_spacing": s.aids.snap.to_spacing,
     })))
 }
 
@@ -391,6 +405,7 @@ fn settings_set(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
         ("snap_to_grid", &mut s.aids.snap.to_grid),
         ("snap_to_layers", &mut s.aids.snap.to_layers),
         ("snap_to_canvas", &mut s.aids.snap.to_canvas),
+        ("snap_to_spacing", &mut s.aids.snap.to_spacing),
     ] {
         if let Some(v) = a.flag(key) {
             *slot = v;

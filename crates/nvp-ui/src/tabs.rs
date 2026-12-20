@@ -38,6 +38,10 @@ pub struct DocTab {
     /// The tab's number and the smart object it holds the contents of.
     pub smart_tab: crate::smartui::TabLink,
     pub isolated_group: Option<LayerId>,
+    /// Layers made for paint (`Ui::paint_layers`).
+    pub paint_layers: Vec<(LayerId, Option<LayerId>)>,
+    /// The playhead and timeline state of the Effects persona (`Ui::anim`).
+    pub anim: crate::animui::AnimState,
 }
 
 impl DocTab {
@@ -65,6 +69,8 @@ impl DocTab {
             doc_autosave: Default::default(),
             smart_tab: Default::default(),
             isolated_group: None,
+            paint_layers: Vec::new(),
+            anim: Default::default(),
         }
     }
 
@@ -98,6 +104,8 @@ impl Ui {
     /// Swaps the per-document fields with `tab`.
     fn swap_state(&mut self, tab: &mut DocTab) {
         use std::mem::swap;
+        // An open transaction's commands belong to the document that is going away.
+        self.api_split_tx();
         swap(&mut self.doc, &mut tab.doc);
         swap(&mut self.history, &mut tab.history);
         swap(&mut self.selected, &mut tab.selected);
@@ -123,12 +131,16 @@ impl Ui {
         swap(&mut self.doc_autosave, &mut tab.doc_autosave);
         swap(&mut self.smart_tab, &mut tab.smart_tab);
         swap(&mut self.isolated_group, &mut tab.isolated_group);
+        swap(&mut self.paint_layers, &mut tab.paint_layers);
+        swap(&mut self.anim, &mut tab.anim);
+        self.anim.forget_history();
         self.forget_document_caches();
     }
 
     /// Caches keyed by a document revision mean nothing for another document.
     pub(crate) fn forget_document_caches(&mut self) {
         self.epoch += 1;
+        self.placed_pictures.clear();
         self.snap_cache = None;
         self.content_cache = None;
         self.move_snap = None;
@@ -160,12 +172,11 @@ impl Ui {
         if self.text_session.is_some() {
             self.finish_text(true);
         }
-        if !self.vector_edit.is_empty() {
-            self.commit_vector_edit("Edit shape");
-        }
+        // Live changes still waiting are kept as undo steps, not dropped (dropping them left
+        // the document changed with nothing in the history to take it back).
+        self.commit_live_edits();
         self.sel_move = None;
         self.sel_xf = None;
-        self.page_draft = None;
         self.table_drag = None;
         self.table_cell_edit = None;
         self.commit_table_edit();
@@ -174,12 +185,9 @@ impl Ui {
         self.commit_image_edit();
         self.stroke = None;
         self.mask_stroke = None;
-        self.adj_edit = None;
         if self.flare_drag.is_some() {
             self.finish_flare_drag();
         }
-        self.filter_edit = None;
-        self.xform_edit = None;
         self.pen = None;
         self.shape_drag = None;
         self.move_drag = None;

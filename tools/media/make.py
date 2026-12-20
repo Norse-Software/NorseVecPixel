@@ -99,8 +99,8 @@ class Frames:
         self.n += 1
 
 
-def session(b, work, look, theme="dark"):
-    return nvp.Session(b, work, ui_scale=SCALE, size=SIZE, look=look, theme=theme, layout="floating")
+def session(b, work, look, theme="dark", layout="floating"):
+    return nvp.Session(b, work, ui_scale=SCALE, size=SIZE, look=look, theme=theme, layout=layout)
 
 
 def set_look(s, look=None, theme=None):
@@ -323,6 +323,68 @@ def make_arrange(b, work):
         gif(f.dir, MEDIA / "hero-arrange-navy.gif", fps=15, width=960)
 
 
+def make_motion(b, work):
+    """The Effects persona: the timeline with keys, and a short playback GIF."""
+    with session(b, work, "navy") as s:
+        ids = scenes.motion_title(s)
+        scenes.motion_view(s, ids, frame=40)
+        keep_example(save_doc(s, "Motion title"))
+        save_png(shot(s, "effects-persona"), MEDIA / "effects-timeline-navy.png")
+        f = Frames(s, "motion")
+        s.call("anim_time_set", frame=0)
+        f.grab(settle=0.8, repeat=2)
+        for fr in range(2, 72, 3):
+            s.call("anim_time_set", frame=fr)
+            f.grab(settle=0.15)
+        f.grab(settle=0.3, repeat=8)
+        gif(f.dir, MEDIA / "hero-motion-navy.gif", fps=12, width=860, colours=128)
+
+
+def make_meme(b, work):
+    """A meme made from a built-in template, in the Layout persona."""
+    with session(b, work, "rose") as s:
+        scenes.meme_sample(s)
+        save_png(shot(s, "meme"), MEDIA / "meme-rose.png")
+
+
+def make_effects3d(b, work):
+    """3D layers and a moving camera."""
+    with session(b, work, "navy") as s:
+        ids = scenes.cards_3d(s)
+        scenes.cards_view(s, ids)
+        save_png(shot(s, "cards3d"), MEDIA / "effects-3d-navy.png")
+
+
+def make_library(b, work):
+    """Effects from the library on one piece."""
+    with session(b, work, "rose") as s:
+        ids = scenes.library_scene(s)
+        scenes.library_view(s, ids)
+        save_png(shot(s, "library"), MEDIA / "effects-library-rose.png")
+
+
+def make_templates(b, work):
+    """A built-in animation template in the Effects persona."""
+    with session(b, work, "navy") as s:
+        scenes.template_scene(s)
+        save_png(shot(s, "template"), MEDIA / "effects-templates-navy.png")
+
+
+def make_memewin(b, work):
+    """The Meme window beside a meme (docked layout, Navy look)."""
+    with session(b, work, "navy", layout="docked") as s:
+        scenes.meme_sample(s, template="top-bottom", captions=("ONE WINDOW", "EVERY CAPTION FITS"),
+                           style="bar", close_window=False)
+        save_png(shot(s, "memewin"), MEDIA / "meme-window-navy.png")
+
+
+def make_welcome(b, work):
+    """The start screen with its quick-start tiles (docked layout, Navy look)."""
+    with session(b, work, "navy", layout="docked") as s:
+        scenes.empty_workspace(s)
+        save_png(shot(s, "welcome"), MEDIA / "welcome-navy.png")
+
+
 STEPS = {
     "hero": make_hero,
     "effects": make_effects,
@@ -332,6 +394,13 @@ STEPS = {
     "warp": make_warp,
     "hdr": make_hdr,
     "arrange": make_arrange,
+    "motion": make_motion,
+    "meme": make_meme,
+    "effects3d": make_effects3d,
+    "library": make_library,
+    "templates": make_templates,
+    "memewin": make_memewin,
+    "welcome": make_welcome,
 }
 
 

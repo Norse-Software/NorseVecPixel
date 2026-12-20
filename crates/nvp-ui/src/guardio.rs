@@ -242,7 +242,65 @@ pub(crate) fn read_svg_shapes(path: &Path) -> Result<nvp_io::svg_shapes::SvgShap
     .map_err(IsoError::Reader)
 }
 
-/// A layered file (`psd`, `ora` or `kra`) as a document and the things it could not carry over.
+/// An SVG as editable shapes for placing on a canvas of `fit` pixels, and the scale it will be
+/// placed at. The file is parsed once here (the size decides the scale during that parse, see
+/// `import_shapes_fitted`); with isolation the child probes it once before, with the same
+/// fitted parse. That is the fewest parses the isolation design allows: the shape tree cannot
+/// travel from the child.
+pub(crate) fn read_svg_shapes_fitted(
+    path: &Path,
+    fit: (u32, u32),
+) -> Result<(nvp_io::svg_shapes::SvgShapes, f32), IsoError> {
+    if isolate::enabled() {
+        let job = format!("svg-shapes-fit:{}x{}", fit.0, fit.1);
+        match isolate::run(&job, path, None)? {
+            Answer::Nothing => {}
+            _ => return Err(unexpected()),
+        }
+    }
+    read("import.svg", path, || {
+        nvp_io::svg_shapes::import_shapes_fitted(path, fit)
+    })
+    .map_err(IsoError::Reader)
+}
+
+/// A PDF (or a PDF-compatible `.ai` file) read as pages of items. With isolation the child
+/// first makes the same import as a PROBE (the item tree cannot travel); only when that ended
+/// normally is the file read here.
+pub(crate) fn read_pdf(
+    path: &Path,
+    opts: &nvp_io::pdf_import::PdfOptions,
+) -> Result<nvp_io::pdf_import::PdfDrawing, IsoError> {
+    if isolate::enabled() {
+        let job = format!("pdf:{}", isolate::pdf_arg(opts));
+        match isolate::run(&job, path, None)? {
+            Answer::Notes(_) => {}
+            _ => return Err(unexpected()),
+        }
+    }
+    read("import.pdf", path, || {
+        nvp_io::pdf_import::import(path, opts)
+    })
+    .map_err(IsoError::Reader)
+}
+
+/// How many pages a PDF has (read in a child process with isolation on).
+pub(crate) fn pdf_page_count(path: &Path) -> Result<usize, String> {
+    if isolate::enabled() {
+        let r = isolate::run("pdf-count", path, None).and_then(|a| match a {
+            Answer::Notes(n) => n
+                .first()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(unexpected),
+            _ => Err(unexpected()),
+        });
+        return r.map_err(String::from);
+    }
+    read("import.pdf", path, || nvp_io::pdf_import::page_count(path))
+}
+
+/// A layered file (`psd`, `ora`, `kra`, `xcf`, or `anim` = an animated GIF/PNG/WebP, one layer per
+/// frame) as a document and the things it could not carry over.
 pub(crate) fn read_layered(
     kind: &str,
     path: &Path,
@@ -260,11 +318,17 @@ pub(crate) fn read_layered(
         }
         "ora" => read("import.ora", path, || nvp_io::openraster::import(path))
             .map(|i| (i.doc, i.warnings)),
+        "anim" => read("import.anim", path, || nvp_io::animation::import(path))
+            .map(|i| (i.doc, i.warnings)),
+        "xcf" => {
+            read("import.xcf", path, || nvp_io::xcf::import(path)).map(|i| (i.doc, i.warnings))
+        }
         _ => read("import.kra", path, || nvp_io::kra::import(path)).map(|i| (i.doc, i.warnings)),
     }
 }
 
-/// The merged picture of an OpenRaster (`ora`) or KRA (`kra`) file.
+/// The merged picture of an OpenRaster (`ora`), KRA (`kra`) or XCF (`xcf`, drawn from its layers)
+/// file.
 pub(crate) fn read_merged(kind: &str, path: &Path) -> Result<nvp_io::Rgba8Image, String> {
     if isolate::enabled() {
         return plain(&format!("{kind}-flat"), path).map_err(String::from);
@@ -273,6 +337,8 @@ pub(crate) fn read_merged(kind: &str, path: &Path) -> Result<nvp_io::Rgba8Image,
         read("import.ora.picture", path, || {
             nvp_io::openraster::read_flat(path, false)
         })
+    } else if kind == "xcf" {
+        read("import.xcf.picture", path, || nvp_io::xcf::read_flat(path))
     } else {
         read("import.kra.picture", path, || {
             nvp_io::kra::read_flat(path, false)
@@ -344,7 +410,7 @@ impl CrashedImport {
     pub fn can_open_flat(&self) -> bool {
         matches!(
             self.feature.as_str(),
-            "import.svg" | "import.ora" | "import.kra"
+            "import.svg" | "import.ora" | "import.kra" | "import.xcf"
         )
     }
 }
@@ -398,7 +464,7 @@ fn acknowledge(id: &str) {
 /// Whether a file can be shown as a flat picture instead (an SVG, an ORA or a KRA file).
 fn flat_capable(path: &Path) -> bool {
     path.extension().is_some_and(|e| {
-        ["svg", "svgz", "ora", "kra"]
+        ["svg", "svgz", "ora", "kra", "xcf"]
             .iter()
             .any(|x| e.eq_ignore_ascii_case(x))
     })
@@ -416,6 +482,7 @@ impl Ui {
             "svg" | "svgz" => read_svg_picture(path, None)?,
             "ora" => read_merged("ora", path)?,
             "kra" => read_merged("kra", path)?,
+            "xcf" => read_merged("xcf", path)?,
             _ => return Err("this kind of file cannot be opened as a flat picture".into()),
         };
         self.open_image(img);

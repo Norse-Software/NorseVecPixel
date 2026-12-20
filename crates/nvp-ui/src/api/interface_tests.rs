@@ -116,6 +116,82 @@ fn fixture(ui: &mut Ui) -> Fixture {
 /// other command with `_set` in its name must appear in the round trips below.
 const SETTERS_CHECKED_ELSEWHERE: &[(&str, &str)] = &[
     (
+        "expression_set",
+        "read back with expression_get in expressions_work_by_name (api/expressions_tests.rs)",
+    ),
+    (
+        "puppet_pin_set",
+        "read back with puppet_get in rig_commands_work_by_name (api/rig_tests.rs)",
+    ),
+    (
+        "bone_set",
+        "read back with rig_get and ik_set in rig_commands_work_by_name (api/rig_tests.rs)",
+    ),
+    (
+        "ik_set",
+        "read back with its answer (tip) in rig_commands_work_by_name (api/rig_tests.rs)",
+    ),
+    (
+        "modifier_set",
+        "read back with modifier_list in rig_commands_work_by_name (api/rig_tests.rs)",
+    ),
+    (
+        "doc_set_working_space",
+        "read back with view_transform_get in working_space_and_view_commands_work_by_name (api/scene.rs)",
+    ),
+    (
+        "view_transform_set",
+        "read back with view_transform_get in working_space_and_view_commands_work_by_name (api/scene.rs)",
+    ),
+    (
+        "camera_set",
+        "read back with scene_get and the document in cameras_and_lights_are_layers_that_shade_and_see_the_scene (api/space3d_tests.rs)",
+    ),
+    (
+        "light_set",
+        "read back with scene_get in cameras_and_lights_are_layers_that_shade_and_see_the_scene (api/space3d_tests.rs)",
+    ),
+    (
+        "motion_blur_set",
+        "read back with scene_get in motion_blur_set_and_the_layer_switch_blur_a_moving_layer (api/space3d_tests.rs)",
+    ),
+    (
+        "effect_set",
+        "read back from the layer and with layer_get in an_effect_is_added_changed_reset_and_undone_by_name (api/fxlibrary.rs)",
+    ),
+    (
+        "anim_marker_set",
+        "read back with anim_marker_list and anim_marker_export in markers_are_added_changed_jumped_exported_and_written_by_name (api/animclips_tests.rs)",
+    ),
+    (
+        "doc_variable_set",
+        "read back with doc_variable_list in document_variables_show_in_text_survive_a_save_and_undo (api/pubflow_tests.rs)",
+    ),
+    (
+        "template_set_param",
+        "read back through template_list open.params in template_apply_set_param_and_save_work_by_name (api/templates_tests.rs)",
+    ),
+    (
+        "anim_ease_set",
+        "read back from the track in eases_keys_copy_paste_orient_and_tangents_work_by_name (api/animpro_tests.rs)",
+    ),
+    (
+        "meme_caption_set",
+        "read back with meme_templates (open.boxes) in every_meme_command_works_by_name (api/meme.rs)",
+    ),
+    (
+        "meme_style_set",
+        "checked through the text layers in every_meme_command_works_by_name (api/meme.rs) and memeui::tests",
+    ),
+    (
+        "anim_set",
+        "read back with anim_get in keys_set_by_an_agent_move_the_layer_over_time_in_one_undo_step (api/anim_tests.rs)",
+    ),
+    (
+        "anim_setup_set",
+        "read back with anim_get in keys_set_by_an_agent_move_the_layer_over_time_in_one_undo_step (api/anim_tests.rs)",
+    ),
+    (
         "layer_set_link",
         "read back with layer_get link in print_pdf_commands_link_spot_overprint_and_preflight (api/tests.rs)",
     ),

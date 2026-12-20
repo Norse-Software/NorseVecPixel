@@ -88,6 +88,17 @@ impl History {
         self.done_ids.last().copied().unwrap_or(self.floor)
     }
 
+    /// A number for where the history stands (the newest step done): it changes with every
+    /// new step, undo and redo, and two different places never share it.
+    pub fn state_id(&self) -> u64 {
+        self.state()
+    }
+
+    /// The label of the newest step done.
+    pub fn last_label(&self) -> Option<&str> {
+        self.done.last().map(|c| c.label())
+    }
+
     /// Remembers that the document is saved (or unchanged) in the state the history is in now.
     /// `extra` is a value of the caller's choice for changes that are no undo steps (the
     /// snapshots): `at_saved` only says yes when it is the same again.
@@ -440,11 +451,20 @@ pub struct PlaceImage {
     data16: Option<Vec<u16>>,
     /// Or as linear floating-point values (then `data` is empty).
     data32: Option<Vec<f32>>,
+    /// Keep the real pixel size: no scaling down to the canvas (the layer may reach beyond it).
+    keep_size: bool,
     id: Option<LayerId>,
     stash: Option<Removed>,
 }
 
 impl PlaceImage {
+    /// Places the picture at its real size (centred, never scaled down), even when it is
+    /// larger than the canvas.
+    pub fn real_size(mut self) -> Self {
+        self.keep_size = true;
+        self
+    }
+
     /// `data` is linear RGBA floats (straight alpha), `size.0 * size.1 * 4` values, values above 1
     /// allowed. In an 8-bit or 16-bit document they are encoded and clipped.
     pub fn new32(
@@ -487,6 +507,7 @@ impl PlaceImage {
             data,
             data16: None,
             data32: None,
+            keep_size: false,
             id: None,
             stash: None,
         }
@@ -536,7 +557,11 @@ impl Command for PlaceImage {
             *slot = img;
         }
         let (cw, ch) = doc.canvas_size();
-        let scale = (cw as f32 / w as f32).min(ch as f32 / h as f32).min(1.0);
+        let scale = if self.keep_size {
+            1.0
+        } else {
+            (cw as f32 / w as f32).min(ch as f32 / h as f32).min(1.0)
+        };
         let tx = ((cw as f32 - w as f32 * scale) / 2.0).round();
         let ty = ((ch as f32 - h as f32 * scale) / 2.0).round();
         let placement = if scale < 1.0 {
@@ -2077,6 +2102,35 @@ impl MaskStroke {
             mask.set_tile_data(*key, data.clone());
         }
         Ok(())
+    }
+
+    /// Puts the tiles from before the stroke back into a mask that lives outside a document
+    /// (quick mask mode keeps its own steps this way).
+    pub fn revert_on(&self, mask: &mut LayerMask) {
+        for (key, data) in &self.before {
+            mask.set_tile_data(*key, data.clone());
+        }
+    }
+
+    /// Writes the tiles from after the stroke into a mask outside a document.
+    pub fn replay_on(&self, mask: &mut LayerMask) {
+        for (key, data) in &self.after {
+            mask.set_tile_data(*key, data.clone());
+        }
+    }
+
+    /// The canvas rectangle (x0, y0, x1, y1, end exclusive) of the tiles the stroke touched.
+    pub fn bounds(&self) -> Option<(u32, u32, u32, u32)> {
+        let mut out: Option<(u32, u32, u32, u32)> = None;
+        for (key, _) in &self.before {
+            let (x0, y0) = (key.0 * TILE_SIZE, key.1 * TILE_SIZE);
+            let (x1, y1) = (x0 + TILE_SIZE, y0 + TILE_SIZE);
+            out = Some(match out {
+                Some(b) => (b.0.min(x0), b.1.min(y0), b.2.max(x1), b.3.max(y1)),
+                None => (x0, y0, x1, y1),
+            });
+        }
+        out
     }
 }
 

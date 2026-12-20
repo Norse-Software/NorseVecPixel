@@ -163,7 +163,8 @@ pub fn pictures_with(
             });
             jobs.push((drawn, size));
         } else if let (Some(t), Some(lib)) = (doc.text(id), fonts) {
-            match text_jobs(doc, id, t, lib, view) {
+            let to_target = precise(doc, id, view.camera, (0.0, 0.0));
+            match text_jobs(doc, id, t, lib, to_target, view.size) {
                 TextPlan::Jobs(list) => {
                     items.push(Item::Jobs {
                         id,
@@ -175,9 +176,11 @@ pub fn pictures_with(
                 TextPlan::Picture(p) => items.push(Item::Ready(p)),
             }
         } else if let (Some(t), Some(lib)) = (doc.table(id), fonts) {
-            items.push(Item::Ready(table_picture(doc, id, t, lib, view)));
+            let to_target = precise(doc, id, view.camera, (0.0, 0.0));
+            items.push(Item::Ready(table_picture(id, t, lib, to_target, view.size)));
         } else if let Some(f) = doc.imageframe(id) {
-            items.push(Item::Ready(frame_picture(doc, id, f, view)));
+            let to_target = precise(doc, id, view.camera, (0.0, 0.0));
+            items.push(Item::Ready(frame_picture(id, f, to_target, view.size)));
         }
     }
     let rendered = nvp_raster::par::par_collect(jobs.len(), |i| {
@@ -197,6 +200,34 @@ pub fn pictures_with(
         }
     }
     out
+}
+
+/// One text, table or picture frame layer drawn through `to_target` (layer pixels -> picture
+/// pixels) into a picture of `size`, the way the detail render draws it. `None` when it cannot be
+/// drawn (no fonts for text, too big) or the layer is none of these.
+pub(crate) fn layer_picture(
+    doc: &Document,
+    id: LayerId,
+    fonts: Option<&nvp_text::FontLibrary>,
+    to_target: Transform,
+    size: (u32, u32),
+) -> Option<DetailPicture> {
+    if let Some(t) = doc.text(id) {
+        return match text_jobs(doc, id, t, fonts?, to_target, size) {
+            TextPlan::Picture(p) => p,
+            TextPlan::Jobs(list) => {
+                let clip = Some((0, 0, size.0 as i32, size.1 as i32));
+                let rendered = nvp_raster::par::par_collect(list.len(), |i| {
+                    nvp_vector::render(&list[i], clip)
+                });
+                merge(id, &rendered)
+            }
+        };
+    }
+    if let Some(t) = doc.table(id) {
+        return table_picture(id, t, fonts?, to_target, size);
+    }
+    frame_picture(id, doc.imageframe(id)?, to_target, size)
 }
 
 pub(crate) fn transparent(id: LayerId) -> DetailPicture {
@@ -334,17 +365,17 @@ fn text_jobs(
     id: LayerId,
     t: &nvp_core::TextData,
     lib: &nvp_text::FontLibrary,
-    view: &DetailView,
+    to_target: Transform,
+    size: (u32, u32),
 ) -> TextPlan {
     let resolved = doc.rendered_text(id, t);
     let (chain, which) = doc.chain_frames(id);
     let refs: Vec<&nvp_core::FrameData> = chain.iter().collect();
-    let to_target = precise(doc, id, view.camera, (0.0, 0.0));
     if resolved.outline.is_none()
         && resolved.shadow.is_none()
         && let Ok(groups) = nvp_text::coloured_paths(lib, &resolved, &refs, which)
     {
-        let (tw, th) = (view.size.0 as f32, view.size.1 as f32);
+        let (tw, th) = (size.0 as f32, size.1 as f32);
         let jobs: Vec<nvp_core::VectorData> = groups
             .into_iter()
             .filter_map(|(colour, paths)| {
@@ -365,6 +396,7 @@ fn text_jobs(
                     global_fill: None,
                     global_stroke: None,
                     overprint: false,
+                    repeater: None,
                 };
                 Some(data.transformed(to_target))
             })
@@ -372,7 +404,7 @@ fn text_jobs(
         return TextPlan::Jobs(jobs);
     }
     TextPlan::Picture(
-        match nvp_text::render_in_view(lib, &resolved, &refs, which, to_target, view.size) {
+        match nvp_text::render_in_view(lib, &resolved, &refs, which, to_target, size) {
             Ok(Some(p)) => Some(DetailPicture {
                 id,
                 origin: p.origin,
@@ -404,14 +436,13 @@ fn touches_view(sp: &nvp_core::SubPath, t: Transform, tw: f32, th: f32) -> bool 
 }
 
 fn table_picture(
-    doc: &Document,
     id: LayerId,
     t: &nvp_core::TableData,
     lib: &nvp_text::FontLibrary,
-    view: &DetailView,
+    to_target: Transform,
+    size: (u32, u32),
 ) -> Option<DetailPicture> {
-    let to_target = precise(doc, id, view.camera, (0.0, 0.0));
-    match nvp_text::render_table_in_view(lib, t, to_target, view.size) {
+    match nvp_text::render_table_in_view(lib, t, to_target, size) {
         Ok(Some(p)) => Some(DetailPicture {
             id,
             origin: p.origin,
@@ -425,14 +456,13 @@ fn table_picture(
 }
 
 fn frame_picture(
-    doc: &Document,
     id: LayerId,
     f: &nvp_core::ImageFrameData,
-    view: &DetailView,
+    to_target: Transform,
+    size: (u32, u32),
 ) -> Option<DetailPicture> {
-    let to_target = precise(doc, id, view.camera, (0.0, 0.0));
     Some(
-        match nvp_raster::render_image_frame_in_view(f, to_target, view.size) {
+        match nvp_raster::render_image_frame_in_view(f, to_target, size) {
             Some(p) => DetailPicture {
                 id,
                 origin: p.origin,
@@ -511,6 +541,7 @@ mod tests {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         }
     }
 
@@ -1175,6 +1206,7 @@ mod timing {
                 global_fill: None,
                 global_stroke: None,
                 overprint: false,
+                repeater: None,
             };
             doc.replace_vector(id, Some(v)).unwrap();
         }
@@ -1255,6 +1287,7 @@ mod scene {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         };
         // Made the way the program makes a shape: the shape, its picture and the layer's place.
         let mut history = History::new();

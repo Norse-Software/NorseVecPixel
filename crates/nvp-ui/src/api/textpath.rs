@@ -96,15 +96,7 @@ pub static SPECS: &[Spec] = &[
 ];
 
 fn overflow(ui: &Ui, id: LayerId) -> bool {
-    let Some((frame, data)) = ui.doc.text_part(id) else {
-        return false;
-    };
-    let Some(lib) = ui.fonts.get() else {
-        return false;
-    };
-    nvp_text::render_in(lib, &ui.doc.rendered_text(id, &data), Some(&frame))
-        .map(|r| r.overflow)
-        .unwrap_or(false)
+    ui.story_overflows(id)
 }
 
 fn report(ui: &Ui, id: LayerId) -> Out {

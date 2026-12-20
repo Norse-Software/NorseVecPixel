@@ -1497,6 +1497,15 @@ fn every_live_filter_matches_the_cpu_reference() {
             monochrome: false,
             seed: 123_456,
         },
+        Filter::LumaToAlpha,
+        Filter::ColourTransform {
+            from: nvp_core::WorkingSpace::SrgbLinear,
+            to: nvp_core::WorkingSpace::AcesCg,
+        },
+        Filter::ColourTransform {
+            from: nvp_core::WorkingSpace::Rec2020Linear,
+            to: nvp_core::WorkingSpace::SrgbLinear,
+        },
         Filter::Pixelate { size: 2 },
         Filter::Pixelate { size: 7 },
         Filter::Pixelate { size: 64 },
@@ -3864,6 +3873,182 @@ fn pictures_longer_than_the_texture_limit_show_the_right_part() {
     });
 }
 
+/// Compares a GPU picture with the CPU reference where a reduced copy (box-averaged) stands in
+/// for the full picture: colours within `tol` (linear, straight alpha) except for at most
+/// `edge_share` of the pixels (the edges of the layer, where box average and bilinear sampling
+/// of the full picture differ most).
+fn compare_reduced(label: &str, gpu: &[[f32; 4]], cpu: &[[f32; 4]], tol: f32, edge_share: f32) {
+    assert_eq!(gpu.len(), cpu.len(), "{label}: size mismatch");
+    let mut bad = 0usize;
+    let mut first = String::new();
+    for (i, (g, c)) in gpu.iter().zip(cpu).enumerate() {
+        let mut d = (g[3] - c[3]).abs();
+        if g[3] > 0.5 && c[3] > 0.5 {
+            for ch in 0..3 {
+                d = d.max((g[ch] - c[ch]).abs());
+            }
+        }
+        if d > tol {
+            if bad == 0 {
+                first = format!("pixel {i}: gpu {g:?} vs cpu {c:?}");
+            }
+            bad += 1;
+        }
+    }
+    let limit = (gpu.len() as f32 * edge_share) as usize;
+    assert!(
+        bad <= limit,
+        "{label}: {bad} pixels differ (limit {limit}); first: {first}"
+    );
+}
+
+/// A picture longer than the texture limit that is shown whole (scaled down, maybe turned) or
+/// through a window wider than a texture: it must show completely (a reduced copy), with its
+/// mask, and the detail render must still show its real pixels when zoomed in.
+#[test]
+fn a_huge_picture_shown_whole_is_not_cut_at_the_texture_limit() {
+    fn smooth(iw: u32, ih: u32, x: u32, y: u32) -> [u8; 4] {
+        [
+            (x * 255 / (iw - 1)) as u8,
+            (y * 255 / (ih - 1)) as u8,
+            (128 + (x + y) * 100 / (iw + ih)) as u8,
+            255,
+        ]
+    }
+    fn picture(iw: u32, ih: u32) -> nvp_core::TiledImage {
+        let mut img = nvp_core::TiledImage::new(iw, ih);
+        for y in 0..ih {
+            for x in 0..iw {
+                img.set_pixel(x, y, smooth(iw, ih, x, y));
+            }
+        }
+        img
+    }
+    fn smooth_mask(iw: u32, ih: u32) -> nvp_core::LayerMask {
+        let mut mask = nvp_core::LayerMask::reveal_all(iw, ih);
+        for ty in 0..ih.div_ceil(256) {
+            for tx in 0..iw.div_ceil(256) {
+                let t = mask.tile_for_edit((tx, ty));
+                for py in 0..256u32 {
+                    for px in 0..256u32 {
+                        let x = tx * 256 + px;
+                        t[(py * 256 + px) as usize] = (255 - (x.min(iw) * 180 / iw)) as u8;
+                    }
+                }
+            }
+        }
+        mask
+    }
+    run_on_all_adapters(|ctx, comp| {
+        comp.set_max_side(1024);
+        // A 2400 x 2400 picture shown at 150 x 150 on a 200 x 150 canvas.
+        let (iw, ih) = (2400u32, 2400u32);
+        let mut doc = Document::new(200, 150, 72.0);
+        let big = doc.add_layer(None, "huge", LayerKind::Pixel).unwrap();
+        *doc.pixels_mut(big).unwrap() = picture(iw, ih);
+        let k = 150.0 / iw as f32;
+        let fit = nvp_core::Transform::scale_about(k, k, (0.0, 0.0))
+            .then(nvp_core::Transform::translate(25.0, 0.0));
+        for (label, t, masked) in [
+            ("scaled down whole", fit, false),
+            ("scaled down whole, masked", fit, true),
+            (
+                "scaled down and turned, masked",
+                fit.then(nvp_core::Transform::rotate_about(25.0, (100.0, 75.0))),
+                true,
+            ),
+        ] {
+            doc.layer_mut(big).unwrap().transform = t;
+            doc.set_mask(big, masked.then(|| smooth_mask(iw, ih)))
+                .unwrap();
+            comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+            let gpu = comp.read_back(&ctx.device, &ctx.queue).expect("read back");
+            let cpu = composite_document(&doc);
+            // The far corner of the picture is there (it was cut off at 1024 of 2400 pixels).
+            if label == "scaled down whole" {
+                let far = gpu[(140 * 200 + 168) as usize];
+                assert!(far[3] > 0.99 && far[0] > 0.8, "{label}: far corner {far:?}");
+            }
+            compare_reduced(label, &gpu, &cpu, 0.03, 0.02);
+            assert!(
+                comp.layer_texture_bytes() <= 4 * 1024 * 1024,
+                "{label}: {} bytes on the GPU",
+                comp.layer_texture_bytes()
+            );
+        }
+
+        // Zoomed in, the detail render shows the real pixels: a one-pixel checkerboard near the
+        // far corner keeps its pixels instead of the grey of the reduced copy.
+        doc.set_mask(big, None).unwrap();
+        doc.layer_mut(big).unwrap().transform = fit;
+        {
+            let img = doc.pixels_mut(big).unwrap();
+            for y in 2300..2340u32 {
+                for x in 2300..2340u32 {
+                    let v = if (x + y) % 2 == 0 { 255 } else { 0 };
+                    img.set_pixel(x, y, [v, v, v, 255]);
+                }
+            }
+        }
+        comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+        // Layer pixel 2300 is at canvas 25 + 2300 k; 32 view pixels per canvas pixel = 2 per
+        // layer pixel.
+        let (cx, cy) = (25.0 + 2300.0 * k, 2300.0 * k);
+        let ok = comp.compose_detail(
+            &ctx.device,
+            &ctx.queue,
+            &in_space(&doc),
+            nvp_gpu::DetailView {
+                camera: nvp_core::Transform::translate(-cx, -cy)
+                    .then(nvp_core::Transform::scale_about(32.0, 32.0, (0.0, 0.0))),
+                size: (64, 64),
+                nearest: true,
+            },
+            Vec::new(),
+        );
+        assert!(ok);
+        let (dsize, dpix) = comp.read_detail(&ctx.device, &ctx.queue).expect("detail");
+        assert_eq!(dsize, (64, 64));
+        let at = |x: u32, y: u32| dpix[(y * 64 + x) as usize];
+        // (2300, 2300) is white, (2301, 2300) black, (2302, 2300) white.
+        for (x, white) in [(1u32, true), (3, false), (5, true), (7, false)] {
+            let p = at(x, 1);
+            assert!(
+                if white { p[0] > 0.95 } else { p[0] < 0.05 },
+                "detail pixel ({x}, 1): {p:?}"
+            );
+        }
+
+        // A canvas just under the limit, the picture moved by whole pixels: the window it needs
+        // is five tiles wide, one more than the texture holds.
+        let (iw, ih) = (1200u32, 200u32);
+        let mut doc = Document::new(1000, 100, 72.0);
+        let wide = doc.add_layer(None, "wide", LayerKind::Pixel).unwrap();
+        *doc.pixels_mut(wide).unwrap() = picture(iw, ih);
+        doc.layer_mut(wide).unwrap().transform = nvp_core::Transform::translate(-100.0, -50.0);
+        for masked in [false, true] {
+            doc.set_mask(wide, masked.then(|| smooth_mask(iw, ih)))
+                .unwrap();
+            comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+            let gpu = comp.read_back(&ctx.device, &ctx.queue).expect("read back");
+            let far = gpu[(50 * 1000 + 990) as usize];
+            // The mask lets about a third through at the right edge.
+            let want = if masked { 0.3 } else { 0.99 };
+            assert!(
+                far[3] > want,
+                "whole-pixel move, masked {masked}: right edge {far:?}"
+            );
+            compare_reduced(
+                &format!("whole-pixel move, masked {masked}"),
+                &gpu,
+                &composite_document(&doc),
+                0.03,
+                0.01,
+            );
+        }
+    });
+}
+
 /// A live group of five children (one masked and faded, one hidden, one with a clipped layer,
 /// an adjustment inside) in every group mode, with the group's own mask, opacity, blend mode,
 /// clipping, fill opacity and blend ranges.
@@ -4360,6 +4545,175 @@ fn lens_flare_matches_the_cpu_reference() {
             .map(|(x, y)| detail[(2 * y * 2 * W + 2 * x) as usize])
             .collect();
         compare_sized("flare at 2x", &even, &normal);
+    });
+}
+
+/// A picture for the sticker outline: a disc with a soft edge, a rectangle, a hollow square, a
+/// lone pixel and a thin line, on a transparent layer.
+fn sticker_shapes(x: u32, y: u32) -> [u8; 4] {
+    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+    let disc = ((fx - 18.0).hypot(fy - 20.0) - 9.0).clamp(-0.5, 0.5);
+    let disc_alpha = (0.5 - disc).clamp(0.0, 1.0);
+    let rect = (22..34).contains(&x) && (30..38).contains(&y);
+    let hollow = (45..58).contains(&x)
+        && (8..21).contains(&y)
+        && !((49..54).contains(&x) && (12..17).contains(&y));
+    let lone = x == 62 && y == 38;
+    let line = y == 4 && (6..40).contains(&x);
+    if rect || hollow || lone || line {
+        [200, 60, 40, 255]
+    } else if disc_alpha > 0.0 {
+        [30, 120, 220, (disc_alpha * 255.0).round() as u8]
+    } else {
+        [0, 0, 0, 0]
+    }
+}
+
+/// The sticker outline of the GPU (jump flooding) against the CPU reference (exact distance
+/// transform): round and hard corners, one and two rings, several widths, a mask, a see-through
+/// layer, empty and one-pixel pictures, and a magnified detail render.
+#[test]
+fn sticker_outline_matches_the_cpu_reference() {
+    use nvp_core::{Filter, LayerMask, Transform, filter::StickerOutline};
+    let cases = [
+        (3.0, 0.0, 0.0, 0u32),
+        (10.0, 0.0, 0.0, 0),
+        (10.0, 5.0, 1.0, 0),
+        (24.0, 0.0, 0.0, 1),
+        (6.0, 6.0, 0.6, 1),
+        (40.0, 8.0, 1.0, 0),
+        (0.0, 7.0, 1.0, 0),
+    ];
+    run_on_all_adapters(|ctx, comp| {
+        for (width, width2, opacity2, corners) in cases {
+            let s = Filter::StickerOutline(StickerOutline {
+                color: [1.0, 0.95, 0.8],
+                opacity: 0.9,
+                width,
+                color2: [0.1, 0.1, 0.3],
+                opacity2,
+                width2,
+                corners,
+            });
+            let mut doc = Document::new(W, H, 72.0);
+            let base = doc.add_layer(None, "base", LayerKind::Pixel).unwrap();
+            paint(&mut doc, base, |x, y| {
+                [(x * 3) as u8, (y * 5) as u8, 90, 255]
+            });
+            let group = doc.add_layer(None, "cut", LayerKind::Group).unwrap();
+            let shapes = doc
+                .add_layer(Some(group), "shapes", LayerKind::Pixel)
+                .unwrap();
+            paint(&mut doc, shapes, sticker_shapes);
+            doc.add_filter_layer(Some(group), "sticker", s).unwrap();
+            comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+            let gpu = comp.read_back(&ctx.device, &ctx.queue).expect("read back");
+            let cpu = composite_document(&doc);
+            let plain = {
+                let mut d = doc.clone();
+                let f = d
+                    .walk()
+                    .into_iter()
+                    .find(|id| d.filter(*id).is_some())
+                    .unwrap();
+                d.layer_mut(f).unwrap().visible = false;
+                composite_document(&d)
+            };
+            if width > 0.0 || width2 > 0.0 {
+                assert!(
+                    cpu.iter()
+                        .zip(&plain)
+                        .any(|(a, b)| (a[3] - b[3]).abs() > 0.5 || (a[0] - b[0]).abs() > 0.2),
+                    "the outline shows (width {width})"
+                );
+            }
+            compare(
+                &format!("sticker width {width} + {width2}, corners {corners}"),
+                &gpu,
+                &cpu,
+                0.004,
+            );
+        }
+
+        // On a transparent canvas the outline makes the sticker; a mask and layer opacity apply.
+        let s = Filter::StickerOutline(StickerOutline {
+            width: 8.0,
+            width2: 3.0,
+            opacity2: 1.0,
+            color2: [0.0, 0.0, 0.0],
+            ..StickerOutline::standard()
+        });
+        let mut doc = Document::new(W, H, 72.0);
+        let shapes = doc.add_layer(None, "shapes", LayerKind::Pixel).unwrap();
+        paint(&mut doc, shapes, sticker_shapes);
+        let id = doc.add_filter_layer(None, "sticker", s).unwrap();
+        comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+        let gpu = comp.read_back(&ctx.device, &ctx.queue).unwrap();
+        let cpu = composite_document(&doc);
+        assert!(
+            cpu.iter().any(|p| p[3] > 0.99 && p[0] > 0.9),
+            "white border"
+        );
+        compare("sticker over transparency", &gpu, &cpu, 0.004);
+        let mut m = LayerMask::reveal_all(W, H);
+        set_mask_pixels(&mut m, 10, 5, 40, 30, |x, _| ((x - 10) * 255 / 40) as u8);
+        doc.set_mask(id, Some(m)).unwrap();
+        doc.layer_mut(id).unwrap().opacity = 0.7;
+        comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+        let gpu = comp.read_back(&ctx.device, &ctx.queue).unwrap();
+        compare("masked sticker", &gpu, &composite_document(&doc), 0.004);
+
+        // Nothing to outline, and a one-pixel canvas.
+        let mut doc = Document::new(W, H, 72.0);
+        doc.add_layer(None, "empty", LayerKind::Pixel).unwrap();
+        doc.add_filter_layer(None, "sticker", s).unwrap();
+        comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+        let gpu = comp.read_back(&ctx.device, &ctx.queue).unwrap();
+        assert!(gpu.iter().all(|p| p[3] == 0.0), "no shape, no outline");
+        let mut one = Document::new(1, 1, 72.0);
+        let l = one.add_layer(None, "dot", LayerKind::Pixel).unwrap();
+        one.pixels_mut(l).unwrap().set_pixel(0, 0, [255, 0, 0, 255]);
+        one.add_filter_layer(None, "sticker", s).unwrap();
+        comp.compose(&ctx.device, &ctx.queue, &in_space(&one));
+        let gpu = comp.read_back(&ctx.device, &ctx.queue).unwrap();
+        let cpu = composite_document(&one);
+        assert!((gpu[0][0] - cpu[0][0]).abs() < 2e-3 && (gpu[0][3] - 1.0).abs() < 1e-3);
+
+        // Magnified 2x: most of the picture shows the same, the rim of a ring moves by less
+        // than a canvas pixel.
+        let mut doc = Document::new(W, H, 72.0);
+        let shapes = doc.add_layer(None, "shapes", LayerKind::Pixel).unwrap();
+        paint(&mut doc, shapes, sticker_shapes);
+        let s2 = Filter::StickerOutline(StickerOutline {
+            width: 7.0,
+            ..StickerOutline::standard()
+        });
+        doc.add_filter_layer(None, "sticker", s2).unwrap();
+        comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+        let normal = comp.read_back(&ctx.device, &ctx.queue).unwrap();
+        let view = nvp_gpu::DetailView {
+            camera: Transform::scale_about(2.0, 2.0, (0.0, 0.0))
+                .then(Transform::translate(-0.5, -0.5)),
+            size: (2 * W, 2 * H),
+            nearest: true,
+        };
+        assert!(comp.compose_detail(&ctx.device, &ctx.queue, &in_space(&doc), view, Vec::new()));
+        let (_, detail) = comp.read_detail(&ctx.device, &ctx.queue).unwrap();
+        let mut off = 0usize;
+        for y in 0..H {
+            for x in 0..W {
+                let d = detail[(2 * y * 2 * W + 2 * x) as usize];
+                let n = normal[(y * W + x) as usize];
+                if (d[3] - n[3]).abs() > 0.7 {
+                    off += 1;
+                }
+            }
+        }
+        assert!(
+            off * 100 <= 3 * (W * H) as usize,
+            "{off} of {} samples differ at 2x",
+            W * H
+        );
     });
 }
 
@@ -5009,5 +5363,1081 @@ fn slow_gesture_frames_are_drawn_smaller_and_fast_ones_never() {
             MAX_ALPHA_DIFF,
             MAX_CODE_DIFF,
         );
+    });
+}
+
+/// Paints stripes at `k` times the layer's size, as a stand-in for text drawn larger.
+struct PatternPainter;
+
+impl nvp_core::sharp::SharpPainter for PatternPainter {
+    fn paint(&self, doc: &Document, id: nvp_core::LayerId, k: f32) -> Option<nvp_core::TiledImage> {
+        let p = doc.pixels(id)?;
+        let w = (p.width() as f32 * k).ceil() as u32;
+        let h = (p.height() as f32 * k).ceil() as u32;
+        let mut img = nvp_core::TiledImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                // Red stripes three pixels wide (the layer's own pixels have no red).
+                let red = if (x / 3) % 2 == 0 { 255 } else { 0 };
+                img.set_pixel(x, y, [red, 40, 200, 255]);
+            }
+        }
+        Some(img)
+    }
+}
+
+#[test]
+fn sharper_pictures_of_layers_shown_larger_match_the_cpu_reference() {
+    use nvp_core::{ImageFrameData, Transform};
+    run_on_all_adapters(|ctx, comp| {
+        let mut doc = Document::new(W * 4, H * 4, 72.0);
+        let g = doc.add_layer(None, "g", LayerKind::Group).unwrap();
+        let id = doc.add_layer(Some(g), "frame", LayerKind::Pixel).unwrap();
+        let mut own = nvp_core::TiledImage::new(30, 20);
+        for y in 0..20 {
+            for x in 0..30 {
+                own.set_pixel(x, y, [0, 40, 200, if x < 10 { 90 } else { 255 }]);
+            }
+        }
+        doc.replace_pixels(id, own).unwrap();
+        doc.replace_imageframe(id, Some(ImageFrameData::empty(30.0, 20.0)))
+            .unwrap();
+        doc.layer_mut(id).unwrap().transform = Transform::translate(43.5, 42.25);
+        doc.layer_mut(g).unwrap().transform = Transform::rotate_about(12.0, (40.0, 40.0))
+            .then(Transform::scale_about(3.0, 3.0, (40.0, 40.0)));
+        let plain = composite_document(&doc);
+        doc.set_sharp_painter(Some(std::sync::Arc::new(PatternPainter)));
+        let (k, _) = doc.sharp_picture(id).expect("a sharper picture");
+        assert_eq!(k, 4.0);
+        comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+        let gpu = comp.read_back(&ctx.device, &ctx.queue).expect("read back");
+        let cpu = composite_document(&doc);
+        assert!(
+            plain
+                .iter()
+                .zip(&cpu)
+                .any(|(a, b)| (a[0] - b[0]).abs() > 0.05),
+            "the sharper picture is what is shown"
+        );
+        compare("sharper picture", &gpu, &cpu, 0.01);
+    });
+}
+
+/// Paints `f` into the rectangle `x0..x1, y0..y1` of a pixel layer.
+fn paint_rect(
+    doc: &mut Document,
+    id: nvp_core::LayerId,
+    (x0, y0, x1, y1): (u32, u32, u32, u32),
+    f: fn(u32, u32) -> [u8; 4],
+) {
+    let img = doc.pixels_mut(id).expect("pixel layer");
+    for y in y0..y1 {
+        for x in x0..x1 {
+            img.set_pixel(x, y, f(x % W, y % H));
+        }
+    }
+}
+
+/// The same document drawn with whole passes only, with bounded passes where they pay and
+/// with every pixel layer bounded: the same picture (the shader returns the backdrop outside a
+/// picture), equal to the CPU reference and not further from it; small layers are really
+/// bounded and a layer off the target is left out. Covers moves, turns, scales, mirrors, masks,
+/// clipping, blend ranges, Erase, other blend modes, groups, a magnified and turned detail
+/// render and its nearest sampling. The reach itself is checked pixel by pixel against the
+/// shader's lookup in `compositor::reach_tests`.
+#[test]
+fn bounded_passes_draw_the_same_as_whole_passes_and_match_the_cpu_reference() {
+    use nvp_core::{BlendIf, LayerMask, Transform};
+    use nvp_gpu::BoundedPasses;
+    run_on_all_adapters(|ctx, comp| {
+        const CW: u32 = 700;
+        const CH: u32 = 520;
+        let mut doc = Document::new(CW, CH, 72.0);
+        let base = doc.add_layer(None, "base", LayerKind::Pixel).unwrap();
+        paint_rect(&mut doc, base, (0, 0, CW, CH), pattern_a);
+        // Small pictures in different places of the canvas, each moved another way.
+        let mut small = Vec::new();
+        for (i, rect) in [
+            (300u32, 270u32, 370u32, 330u32),
+            (20, 20, 90, 70),
+            (600, 400, 690, 510),
+            (40, 300, 120, 380),
+            (450, 40, 520, 110),
+            (260, 20, 330, 60),
+            (520, 280, 580, 340),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = doc
+                .add_layer(None, format!("small {i}"), LayerKind::Pixel)
+                .unwrap();
+            paint_rect(
+                &mut doc,
+                id,
+                rect,
+                if i % 2 == 0 { pattern_b } else { pattern_a },
+            );
+            small.push(id);
+        }
+        let l = doc.layer_mut(small[0]).unwrap();
+        l.transform = Transform::translate(10.5, -3.25);
+        l.opacity = 0.8;
+        // Turned and pushed partly off the left edge.
+        let l = doc.layer_mut(small[1]).unwrap();
+        l.transform =
+            Transform::rotate_about(30.0, (55.0, 45.0)).then(Transform::translate(-40.0, 6.0));
+        l.blend = BlendMode::Multiply;
+        // Clipped to the turned one below (its base is small 1).
+        let l = doc.layer_mut(small[2]).unwrap();
+        l.transform = Transform::translate(-560.0, -380.0);
+        l.clipped = true;
+        // Scaled up, mirrored, with a soft mask, in Screen.
+        let l = doc.layer_mut(small[3]).unwrap();
+        l.transform = Transform::scale_about(-1.7, 1.3, (80.0, 340.0));
+        l.blend = BlendMode::Screen;
+        let mut m = LayerMask::reveal_all(CW, CH);
+        set_mask_pixels(&mut m, 30, 290, 130, 390, |x, y| {
+            ((x * 5 + y * 3) % 256) as u8
+        });
+        doc.set_mask(small[3], Some(m)).unwrap();
+        // Wholly off the canvas: left out.
+        doc.layer_mut(small[4]).unwrap().transform = Transform::translate(2000.0, 0.0);
+        // Erasing a hole into what is below.
+        let l = doc.layer_mut(small[5]).unwrap();
+        l.blend = BlendMode::Erase;
+        l.opacity = 0.6;
+        // Blend ranges of its own and of what is below, scaled down.
+        let l = doc.layer_mut(small[6]).unwrap();
+        l.blend_if = Some(BlendIf {
+            this: [10.0, 70.0, 180.0, 250.0],
+            under: [40.0, 90.0, 140.0, 220.0],
+        });
+        l.transform = Transform::scale_about(0.45, 0.6, (550.0, 310.0));
+        // A group (not plain: it has an opacity) holding a small turned picture.
+        let group = doc.add_layer(None, "group", LayerKind::Group).unwrap();
+        doc.layer_mut(group).unwrap().opacity = 0.7;
+        let inner = doc
+            .add_layer(Some(group), "inner", LayerKind::Pixel)
+            .unwrap();
+        paint_rect(&mut doc, inner, (330, 200, 420, 260), pattern_b);
+        let l = doc.layer_mut(inner).unwrap();
+        l.transform = Transform::rotate_about(-50.0, (375.0, 230.0));
+        l.blend = BlendMode::Overlay;
+
+        let doc = in_space(&doc).into_owned();
+        let draw = |mode: BoundedPasses, comp: &mut Compositor| {
+            comp.set_bounded_passes(mode);
+            comp.take_bounded_stats();
+            comp.compose(&ctx.device, &ctx.queue, &doc);
+            let pixels = comp.read_back(&ctx.device, &ctx.queue).expect("read back");
+            (pixels, comp.take_bounded_stats())
+        };
+        let (whole, none) = draw(BoundedPasses::Off, comp);
+        assert_eq!(none, (0, 0), "no bounded pass when switched off");
+        let (auto, (bounded, culled)) = draw(BoundedPasses::Auto, comp);
+        assert!(
+            bounded >= 6 && culled >= 1,
+            "small layers bounded ({bounded}), the far one left out ({culled})"
+        );
+        let (always, (all, _)) = draw(BoundedPasses::Always, comp);
+        assert!(all > bounded, "the canvas-sized base bounded too");
+        let sample = |p: &[[f32; 4]]| -> Vec<[f32; 4]> { p.iter().step_by(3).copied().collect() };
+        let cpu = composite_document(&doc);
+        compare_sized("whole passes vs cpu", &sample(&whole), &sample(&cpu));
+        compare_sized("auto vs cpu", &sample(&auto), &sample(&cpu));
+        compare_sized("always vs cpu", &sample(&always), &sample(&cpu));
+        compare_sized("auto vs whole passes", &auto, &whole);
+        compare_sized("always vs whole passes", &always, &whole);
+        // A whole pass also rewrites every pixel it does not touch and rounds it to the half
+        // float of the work texture again (on some GPUs downwards), so the bounded way is if
+        // anything closer to the reference, never further.
+        let mean_error = |p: &[[f32; 4]]| -> f64 {
+            let mut sum = 0.0f64;
+            for (g, c) in p.iter().zip(&cpu) {
+                for ch in 0..3 {
+                    sum += f64::from((shown(g)[ch] - shown(c)[ch]).abs());
+                }
+            }
+            sum / (p.len() * 3) as f64
+        };
+        let (e_whole, e_auto, e_always) =
+            (mean_error(&whole), mean_error(&auto), mean_error(&always));
+        eprintln!(
+            "  mean error vs cpu: whole {e_whole:.5}, auto {e_auto:.5}, always {e_always:.5} codes"
+        );
+        assert!(e_auto <= e_whole + 1e-3 && e_always <= e_whole + 1e-3);
+
+        // A magnified, turned detail render: pixel layers sampled nearest, part of the view off
+        // the canvas.
+        let camera = Transform::translate(-250.0, -180.0)
+            .then(Transform::rotate_about(20.0, (0.0, 0.0)))
+            .then(Transform::scale_about(2.5, 2.5, (0.0, 0.0)));
+        for nearest in [true, false] {
+            let view = nvp_gpu::DetailView {
+                camera,
+                size: (420, 300),
+                nearest,
+            };
+            let detail = |mode: BoundedPasses, comp: &mut Compositor| {
+                comp.set_bounded_passes(mode);
+                comp.compose(&ctx.device, &ctx.queue, &doc);
+                comp.take_bounded_stats();
+                assert!(comp.compose_detail(&ctx.device, &ctx.queue, &doc, view, Vec::new()));
+                let stats = comp.take_bounded_stats();
+                (comp.read_detail(&ctx.device, &ctx.queue).unwrap().1, stats)
+            };
+            let (d_whole, _) = detail(BoundedPasses::Off, comp);
+            let (d_auto, (b, c)) = detail(BoundedPasses::Auto, comp);
+            assert!(b >= 1 && c >= 2, "detail: bounded {b}, left out {c}");
+            let (d_always, _) = detail(BoundedPasses::Always, comp);
+            compare_sized(
+                &format!("detail auto (nearest {nearest})"),
+                &d_auto,
+                &d_whole,
+            );
+            compare_sized(
+                &format!("detail always (nearest {nearest})"),
+                &d_always,
+                &d_whole,
+            );
+        }
+        comp.set_bounded_passes(BoundedPasses::Auto);
+    });
+}
+
+/// Huge layers drawn from reduced copies and windows (a canvas shown as a reduced copy, and its
+/// detail render) bound their passes correctly too.
+#[test]
+fn bounded_passes_of_reduced_copies_and_windows_draw_like_whole_passes() {
+    use nvp_core::Transform;
+    use nvp_gpu::BoundedPasses;
+    run_on_all_adapters(|ctx, comp| {
+        comp.set_max_side(512);
+        const CW: u32 = 1400;
+        const CH: u32 = 900;
+        let mut doc = Document::new(CW, CH, 72.0);
+        let base = doc.add_layer(None, "base", LayerKind::Pixel).unwrap();
+        paint_rect(&mut doc, base, (0, 0, CW, CH), pattern_a);
+        let big = doc.add_layer(None, "big", LayerKind::Pixel).unwrap();
+        paint_rect(&mut doc, big, (100, 100, 1300, 800), pattern_b);
+        doc.layer_mut(big).unwrap().transform =
+            Transform::scale_about(0.3, 0.25, (0.0, 0.0)).then(Transform::translate(700.0, 500.0));
+        let spot = doc.add_layer(None, "spot", LayerKind::Pixel).unwrap();
+        paint_rect(&mut doc, spot, (1200, 50, 1290, 140), pattern_b);
+        doc.layer_mut(spot).unwrap().transform = Transform::rotate_about(15.0, (1245.0, 95.0));
+        let doc = in_space(&doc).into_owned();
+        let draw = |mode: BoundedPasses, comp: &mut Compositor| {
+            comp.set_bounded_passes(mode);
+            comp.compose(&ctx.device, &ctx.queue, &doc);
+            assert!(comp.is_proxy());
+            let view = nvp_gpu::DetailView {
+                camera: Transform::translate(-1000.0, -20.0).then(Transform::scale_about(
+                    1.5,
+                    1.5,
+                    (0.0, 0.0),
+                )),
+                size: (400, 260),
+                nearest: true,
+            };
+            assert!(comp.compose_detail(&ctx.device, &ctx.queue, &doc, view, Vec::new()));
+            let detail = comp.read_detail(&ctx.device, &ctx.queue).unwrap().1;
+            let shown = comp
+                .read_back_level(&ctx.device, &ctx.queue, 0)
+                .expect("read back")
+                .1;
+            (shown, detail)
+        };
+        let (whole, d_whole) = draw(BoundedPasses::Off, comp);
+        let (always, d_always) = draw(BoundedPasses::Always, comp);
+        let (auto, d_auto) = draw(BoundedPasses::Auto, comp);
+        for (label, a, b) in [
+            ("proxy always", &always, &whole),
+            ("proxy auto", &auto, &whole),
+            ("window always", &d_always, &d_whole),
+            ("window auto", &d_auto, &d_whole),
+        ] {
+            compare_sized(label, a, b);
+        }
+        comp.set_bounded_passes(BoundedPasses::Auto);
+    });
+}
+
+/// Golden frames of an animation: the document posed at several times (`anim::document_at`),
+/// drawn by the GPU with ONE compositor reused from frame to frame (so only what changed is sent
+/// again), must equal the CPU reference of the same frame. Position moves by fractions of a
+/// pixel, the layer turns and fades and a blur's radius is animated.
+#[test]
+fn animated_frames_match_the_cpu_reference() {
+    use nvp_core::Filter;
+    use nvp_core::anim::{AnimData, Key, NamedEase, Prop, XfParts, document_at};
+    run_on_all_adapters(|ctx, comp| {
+        let mut doc = Document::new(W, H, 72.0);
+        let base = doc.add_layer(None, "base", LayerKind::Pixel).unwrap();
+        paint(&mut doc, base, pattern_a);
+        let logo = doc.add_layer(None, "logo", LayerKind::Pixel).unwrap();
+        paint(&mut doc, logo, pattern_b);
+        let blur = doc
+            .add_filter_layer(None, "blur", Filter::GaussianBlur { radius: 0.5 })
+            .unwrap();
+        let mut data = AnimData::default();
+        data.set_xf_base(
+            logo,
+            XfParts {
+                anchor: [35.0, 22.5],
+                position: [35.0, 22.5],
+                ..XfParts::default()
+            },
+        );
+        let fps = data.setup.fps;
+        let key = |data: &mut AnimData, id, p: Prop, f: i64, v: [f64; 4]| {
+            let mut k = Key::new(fps.frame_time(f), v);
+            NamedEase::EasyEase.apply(&mut k);
+            data.track_mut(id, p).unwrap().put(k, false);
+        };
+        key(&mut data, logo, Prop::Position, 0, [20.3, 22.5, 0.0, 0.0]);
+        key(&mut data, logo, Prop::Position, 30, [47.7, 18.25, 0.0, 0.0]);
+        key(&mut data, logo, Prop::Rotation, 0, [0.0; 4]);
+        key(&mut data, logo, Prop::Rotation, 30, [33.0, 0.0, 0.0, 0.0]);
+        key(&mut data, logo, Prop::Opacity, 0, [0.2, 0.0, 0.0, 0.0]);
+        key(&mut data, logo, Prop::Opacity, 30, [1.0, 0.0, 0.0, 0.0]);
+        key(&mut data, blur, Prop::Filter(0), 0, [0.5, 0.0, 0.0, 0.0]);
+        key(&mut data, blur, Prop::Filter(0), 30, [6.0, 0.0, 0.0, 0.0]);
+        doc.set_anim(std::sync::Arc::new(data));
+        for f in [0, 7, 15, 22, 30, 7] {
+            let frame = document_at(&doc, fps.frame_time(f));
+            comp.compose(&ctx.device, &ctx.queue, &in_space(&frame));
+            let gpu = comp.read_back(&ctx.device, &ctx.queue).unwrap();
+            compare_with(
+                &format!("frame {f}"),
+                &gpu,
+                &composite_document(&frame),
+                0.002,
+                MAX_ALPHA_DIFF * 2.0,
+                // A turned, faded layer is resampled into a half-float work texture before the
+                // blur reads it: one more storage step than the plain filter tests.
+                2.0,
+            );
+        }
+    });
+}
+
+#[test]
+fn track_mattes_match_the_cpu_reference() {
+    use nvp_core::MatteMode;
+    run_on_all_adapters(|ctx, comp| {
+        for mode in MatteMode::ALL {
+            let mut doc = Document::new(W, H, 72.0);
+            let base = doc.add_layer(None, "base", LayerKind::Pixel).unwrap();
+            paint(&mut doc, base, pattern_b);
+            let id = doc.add_layer(None, "layer", LayerKind::Pixel).unwrap();
+            paint(&mut doc, id, pattern_a);
+            let matte = doc.add_layer(None, "matte", LayerKind::Pixel).unwrap();
+            paint(&mut doc, matte, pattern_b);
+            {
+                let l = doc.layer_mut(id).unwrap();
+                l.matte = Some(mode);
+                l.opacity = 0.9;
+            }
+            comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+            let gpu = comp.read_back(&ctx.device, &ctx.queue).expect("read back");
+            compare_with(
+                &format!("matte {}", mode.id()),
+                &gpu,
+                &composite_document(&doc),
+                0.0,
+                MAX_ALPHA_DIFF * 3.0,
+                MAX_CODE_DIFF * 3.0,
+            );
+        }
+    });
+}
+
+/// 3D layers seen through a camera (perspective homographies sampled in the blend shader), with
+/// a mask, a blend mode, opacity, a light's shade, depth order and depth of field (a blur
+/// group), against the CPU reference (`nvp_raster`'s projected layers).
+#[test]
+fn three_d_layers_and_cameras_match_the_cpu_reference() {
+    use nvp_core::space3d::{Camera, LayerSpace, Light, LightKind};
+    run_on_all_adapters(|ctx, comp| {
+        for (case, light, dof) in [
+            ("plain", false, false),
+            ("lit", true, false),
+            ("dof", false, true),
+        ] {
+            let mut doc = Document::new(W, H, 72.0);
+            let base = doc.add_layer(None, "base", LayerKind::Pixel).unwrap();
+            paint(&mut doc, base, pattern_b);
+            let a = doc.add_layer(None, "a", LayerKind::Pixel).unwrap();
+            paint(&mut doc, a, pattern_a);
+            let b = doc.add_layer(None, "b", LayerKind::Pixel).unwrap();
+            paint(&mut doc, b, pattern_b);
+            let mut m = nvp_core::LayerMask::reveal_all(W, H);
+            set_mask_pixels(&mut m, 10, 5, 40, 30, |x, y| ((x * 9 + y * 5) % 256) as u8);
+            doc.set_mask(a, Some(m)).unwrap();
+            {
+                let l = doc.layer_mut(a).unwrap();
+                l.opacity = 0.85;
+                l.blend = BlendMode::Multiply;
+                l.transform = nvp_core::Transform::scale_about(0.7, 0.7, (35.0, 22.0));
+            }
+            doc.set_space(
+                a,
+                Some(LayerSpace {
+                    three_d: true,
+                    z: 15.0,
+                    x_rotation: -25.0,
+                    y_rotation: 38.0,
+                    ..Default::default()
+                }),
+            );
+            doc.layer_mut(b).unwrap().transform =
+                nvp_core::Transform::scale_about(0.5, 0.5, (20.0, 10.0));
+            doc.set_space(
+                b,
+                Some(LayerSpace {
+                    three_d: true,
+                    z: -12.0,
+                    orientation: [10.0, -20.0, 15.0],
+                    ..Default::default()
+                }),
+            );
+            let cam = doc.add_layer(None, "camera", LayerKind::Group).unwrap();
+            doc.layer_mut(cam).unwrap().transform = nvp_core::Transform::translate(48.0, 15.0);
+            let mut c = Camera::for_canvas(W, H);
+            c.zoom = 60.0;
+            c.target = Some([35.0, 22.5, 10.0]);
+            c.dof = dof;
+            c.focus = 70.0;
+            c.aperture = 8.0;
+            doc.set_space(
+                cam,
+                Some(LayerSpace {
+                    z: -60.0,
+                    camera: Some(c),
+                    ..Default::default()
+                }),
+            );
+            if light {
+                let l = doc.add_layer(None, "light", LayerKind::Group).unwrap();
+                doc.layer_mut(l).unwrap().transform = nvp_core::Transform::translate(10.0, 5.0);
+                let mut li = Light::new(LightKind::Spot, [35.0, 22.0, 0.0]);
+                li.colour = [1.0, 0.7, 0.4];
+                li.intensity = 1.3;
+                li.cone = 120.0;
+                doc.set_space(
+                    l,
+                    Some(LayerSpace {
+                        z: -40.0,
+                        light: Some(li),
+                        ..Default::default()
+                    }),
+                );
+            }
+            let d = in_space(&doc).into_owned();
+            {
+                let r = d.for_render();
+                assert!(
+                    r.shown_space(a).is_some() && r.shown_space(b).is_some(),
+                    "{case}"
+                );
+            }
+            comp.compose(&ctx.device, &ctx.queue, &d);
+            let gpu = comp.read_back(&ctx.device, &ctx.queue).unwrap();
+            compare_with(
+                &format!("3d {case}"),
+                &gpu,
+                &composite_document(&d),
+                0.004,
+                MAX_ALPHA_DIFF * 2.0,
+                2.0,
+            );
+        }
+    });
+}
+
+/// Motion blur: a moving, turning layer with a mask, and a 3D layer seen by a moving camera,
+/// both averaged over shutter samples in ONE blend pass each, against the CPU reference.
+#[test]
+fn motion_blur_matches_the_cpu_reference() {
+    use nvp_core::anim::{AnimData, Key, Prop, XfParts, document_at};
+    use nvp_core::space3d::{Camera, LayerSpace, MotionBlur, field};
+    run_on_all_adapters(|ctx, comp| {
+        let mut doc = Document::new(W, H, 72.0);
+        let base = doc.add_layer(None, "base", LayerKind::Pixel).unwrap();
+        paint(&mut doc, base, pattern_b);
+        let mover = doc.add_layer(None, "mover", LayerKind::Pixel).unwrap();
+        paint(&mut doc, mover, pattern_a);
+        let mut m = nvp_core::LayerMask::reveal_all(W, H);
+        set_mask_pixels(&mut m, 30, 0, 70, 45, |x, _| (x * 4 % 256) as u8);
+        doc.set_mask(mover, Some(m)).unwrap();
+        let flat = doc.add_layer(None, "flat3d", LayerKind::Pixel).unwrap();
+        paint(&mut doc, flat, pattern_b);
+        doc.layer_mut(flat).unwrap().transform =
+            nvp_core::Transform::scale_about(0.4, 0.4, (35.0, 22.0));
+        let cam = doc.add_layer(None, "camera", LayerKind::Group).unwrap();
+        doc.layer_mut(cam).unwrap().transform = nvp_core::Transform::translate(35.0, 22.5);
+        let mut data = AnimData::default();
+        data.setup.motion_blur = MotionBlur {
+            on: true,
+            angle: 270.0,
+            phase: -135.0,
+            samples: 16,
+        };
+        let fps = data.setup.fps;
+        data.set_xf_base(
+            mover,
+            XfParts {
+                anchor: [35.0, 22.5],
+                position: [35.0, 22.5],
+                scale: [0.6, 0.6],
+                ..XfParts::default()
+            },
+        );
+        let key = |data: &mut AnimData, id, p: Prop, f: i64, v: [f64; 4]| {
+            data.track_mut(id, p)
+                .unwrap()
+                .put(Key::new(fps.frame_time(f), v), false);
+        };
+        key(&mut data, mover, Prop::Position, 0, [10.0, 20.0, 0.0, 0.0]);
+        key(&mut data, mover, Prop::Position, 10, [80.0, 26.0, 0.0, 0.0]);
+        key(&mut data, mover, Prop::Rotation, 0, [0.0; 4]);
+        key(&mut data, mover, Prop::Rotation, 10, [90.0, 0.0, 0.0, 0.0]);
+        data.set_xf_base(
+            cam,
+            XfParts {
+                position: [35.0, 22.5],
+                ..XfParts::default()
+            },
+        );
+        key(&mut data, cam, Prop::Position, 0, [20.0, 22.5, 0.0, 0.0]);
+        key(&mut data, cam, Prop::Position, 10, [60.0, 22.5, 0.0, 0.0]);
+        doc.set_space(
+            mover,
+            Some(LayerSpace {
+                motion_blur: true,
+                ..Default::default()
+            }),
+        );
+        doc.set_space(
+            flat,
+            Some(LayerSpace {
+                three_d: true,
+                motion_blur: true,
+                ..Default::default()
+            }),
+        );
+        let mut c = Camera::for_canvas(W, H);
+        c.zoom = 60.0;
+        c.target = None;
+        doc.set_space(
+            cam,
+            Some(LayerSpace {
+                z: -60.0,
+                camera: Some(c),
+                ..Default::default()
+            }),
+        );
+        key(
+            &mut data,
+            cam,
+            Prop::Space(field::Z),
+            0,
+            [-60.0, 0.0, 0.0, 0.0],
+        );
+        key(
+            &mut data,
+            cam,
+            Prop::Space(field::Z),
+            10,
+            [-40.0, 0.0, 0.0, 0.0],
+        );
+        doc.set_anim(std::sync::Arc::new(data));
+        for f in [3, 5, 8] {
+            let frame = document_at(&doc, fps.frame_time(f));
+            let d = in_space(&frame).into_owned();
+            {
+                let r = d.for_render();
+                let n = r.shown_space(mover).map_or(0, |s| s.maps.len());
+                assert!(n >= 3, "frame {f}: {n} samples");
+                let n3 = r.shown_space(flat).map_or(0, |s| s.maps.len());
+                assert!(n3 >= 2, "frame {f}: 3D {n3} samples");
+            }
+            comp.compose(&ctx.device, &ctx.queue, &d);
+            let gpu = comp.read_back(&ctx.device, &ctx.queue).unwrap();
+            compare_with(
+                &format!("motion blur frame {f}"),
+                &gpu,
+                &composite_document(&d),
+                0.004,
+                MAX_ALPHA_DIFF * 2.0,
+                2.0,
+            );
+        }
+    });
+}
+
+/// One library effect with some settings changed from their standard values.
+fn fx_with(kind: nvp_core::FxKind, set: &[(&str, f32)]) -> nvp_core::Filter {
+    let mut fx = nvp_core::Fx::new(kind);
+    for (id, v) in set {
+        assert!(fx.set(id, *v), "{} has no setting {id}", kind.id());
+    }
+    nvp_core::Filter::Fx(fx)
+}
+
+/// Cases for every library effect: the standard settings and others that reach the other
+/// branches of its shader (styles, shapes, maps, the clock). The number is the share of pixels
+/// allowed past the code limit: effects that cut at a hard threshold of a pixel's own
+/// brightness or colour (keys, brightness wipe, print dots) can flip a pixel that lies within
+/// a half-float step of the threshold (the backdrop is a half-float texture on the GPU).
+fn fx_cases() -> Vec<(nvp_core::Filter, f32)> {
+    use nvp_core::FxKind::*;
+    let mut v = Vec::new();
+    let mut add = |k, set: &[(&str, f32)], outliers: f32| v.push((fx_with(k, set), outliers));
+    add(Dissolve, &[("progress", 0.45)], 0.0);
+    add(
+        Dissolve,
+        &[
+            ("progress", 0.6),
+            ("style", 1.0),
+            ("size", 5.0),
+            ("seed", 3.0),
+        ],
+        0.0,
+    );
+    add(
+        Dissolve,
+        &[
+            ("progress", 0.3),
+            ("style", 2.0),
+            ("size", 9.0),
+            ("softness", 0.5),
+        ],
+        0.0,
+    );
+    add(
+        LinearWipe,
+        &[("progress", 0.4), ("angle", 30.0), ("feather", 8.0)],
+        0.0,
+    );
+    add(
+        LinearWipe,
+        &[("progress", 0.7), ("angle", 200.0), ("feather", 0.0)],
+        0.01,
+    );
+    add(ShapeWipe, &[("progress", 0.5)], 0.0);
+    add(
+        ShapeWipe,
+        &[("progress", 0.4), ("shape", 1.0), ("center_x", 0.2)],
+        0.0,
+    );
+    add(
+        ShapeWipe,
+        &[("progress", 0.6), ("shape", 2.0), ("feather", 3.0)],
+        0.0,
+    );
+    add(ClockWipe, &[("progress", 0.35), ("start_angle", 45.0)], 0.0);
+    add(
+        ClockWipe,
+        &[("progress", 0.6), ("reverse", 1.0), ("center_y", 0.3)],
+        0.0,
+    );
+    add(Slide, &[("progress", 0.4), ("angle", 0.0)], 0.0);
+    add(
+        Slide,
+        &[("progress", 0.25), ("angle", 120.0), ("distance", 60.0)],
+        0.0,
+    );
+    add(ZoomIn, &[("progress", 0.5)], 0.0);
+    add(
+        ZoomIn,
+        &[
+            ("progress", 0.3),
+            ("start_scale", 3.0),
+            ("fade", 0.0),
+            ("center_x", 0.3),
+        ],
+        0.0,
+    );
+    add(BlurDissolve, &[("progress", 0.5), ("radius", 8.0)], 0.0);
+    add(LumaWipe, &[("progress", 0.5), ("source", 0.0)], 0.01);
+    add(
+        LumaWipe,
+        &[
+            ("progress", 0.4),
+            ("source", 1.0),
+            ("angle", 70.0),
+            ("invert", 1.0),
+        ],
+        0.0,
+    );
+    add(LumaWipe, &[("progress", 0.6), ("source", 2.0)], 0.0);
+    add(
+        LumaWipe,
+        &[("progress", 0.5), ("source", 3.0), ("scale", 12.0)],
+        0.0,
+    );
+    add(FoldAway, &[("progress", 0.4)], 0.0);
+    add(
+        FoldAway,
+        &[("progress", 0.65), ("angle", 140.0), ("shade", 1.0)],
+        0.0,
+    );
+    add(Ramp, &[], 0.0);
+    add(Ramp, &[("shape", 1.0), ("opacity", 0.6)], 0.0);
+    add(FourColour, &[], 0.0);
+    add(FourColour, &[("blend", 4.0), ("opacity", 0.5)], 0.0);
+    add(Checkerboard, &[("size", 6.0), ("angle", 20.0)], 0.0);
+    add(Grid, &[("size", 9.0), ("width", 2.0), ("angle", 15.0)], 0.0);
+    add(Grid, &[("size", 12.0), ("background_opacity", 0.4)], 0.0);
+    add(FractalNoise, &[("scale", 14.0)], 0.0);
+    add(
+        FractalNoise,
+        &[("scale", 9.0), ("style", 1.0), ("evolution", 1.3)],
+        0.0,
+    );
+    add(
+        FractalNoise,
+        &[
+            ("scale", 20.0),
+            ("style", 2.0),
+            ("detail", 6.0),
+            ("speed", 0.7),
+            ("clock", 2.0),
+        ],
+        0.0,
+    );
+    add(Cells, &[("scale", 11.0)], 0.0);
+    add(
+        Cells,
+        &[("scale", 9.0), ("style", 1.0), ("evolution", 2.0)],
+        0.0,
+    );
+    add(
+        Cells,
+        &[("scale", 13.0), ("style", 2.0), ("seed", 4.0)],
+        0.0,
+    );
+    add(Rays, &[], 0.0);
+    add(
+        Rays,
+        &[
+            ("style", 1.0),
+            ("count", 5.0),
+            ("rotation", 30.0),
+            ("clock", 1.5),
+        ],
+        0.0,
+    );
+    add(ChromaKey, &[], 0.01);
+    add(ChromaKey, &[("tolerance", 0.12), ("spill", 1.0)], 0.01);
+    add(LumaKey, &[("threshold", 0.4)], 0.01);
+    add(
+        LumaKey,
+        &[("threshold", 0.6), ("keep", 1.0), ("softness", 0.3)],
+        0.01,
+    );
+    add(ColourRangeKey, &[], 0.01);
+    add(ColourRangeKey, &[("invert", 1.0), ("hue", 60.0)], 0.01);
+    add(MatteChoke, &[("softness", 2.0)], 0.0);
+    add(MatteChoke, &[("softness", 1.5), ("choke", 0.6)], 0.0);
+    add(MatteChoke, &[("softness", 1.0), ("choke", -0.5)], 0.0);
+    add(Displace, &[("amount_x", 4.0), ("amount_y", -3.0)], 0.01);
+    add(
+        Displace,
+        &[("source", 1.0), ("amount_x", 5.0), ("scale", 10.0)],
+        0.0,
+    );
+    add(WaveWarp, &[("amplitude", 4.0), ("wavelength", 20.0)], 0.0);
+    add(
+        WaveWarp,
+        &[
+            ("amplitude", 3.0),
+            ("wavelength", 15.0),
+            ("shape", 1.0),
+            ("angle", 50.0),
+        ],
+        0.0,
+    );
+    add(
+        WaveWarp,
+        &[("amplitude", 3.0), ("shape", 2.0), ("phase", 90.0)],
+        0.01,
+    );
+    add(RgbSplit, &[("amount", 3.0), ("angle", 30.0)], 0.0);
+    add(RgbSplit, &[("amount", 4.0), ("mode", 1.0)], 0.0);
+    add(Scanlines, &[("spacing", 3.0)], 0.0);
+    add(
+        Scanlines,
+        &[
+            ("spacing", 5.0),
+            ("curvature", 0.8),
+            ("vignette", 0.7),
+            ("roll", 10.0),
+            ("clock", 0.5),
+        ],
+        0.0,
+    );
+    add(Halftone, &[("size", 5.0)], 0.02);
+    add(
+        Halftone,
+        &[
+            ("size", 6.0),
+            ("style", 1.0),
+            ("colours", 1.0),
+            ("angle", 0.0),
+        ],
+        0.02,
+    );
+    v
+}
+
+#[test]
+fn library_effects_match_the_cpu_reference() {
+    let cases = fx_cases();
+    // Every effect but the particles (their own test below) has at least one case.
+    for k in nvp_core::FxKind::all() {
+        if k != nvp_core::FxKind::Particles {
+            assert!(
+                cases
+                    .iter()
+                    .any(|(f, _)| matches!(f, nvp_core::Filter::Fx(fx) if fx.kind == k)),
+                "{} has no case",
+                k.id()
+            );
+        }
+    }
+    run_on_all_adapters(|ctx, comp| {
+        for (f, outliers) in &cases {
+            let mut doc = Document::new(W, H, 72.0);
+            let base = doc.add_layer(None, "base", LayerKind::Pixel).unwrap();
+            paint(&mut doc, base, pattern_a);
+            // A group holds the top layer and the effect, so transitions reveal the base.
+            let g = doc.add_layer(None, "group", LayerKind::Group).unwrap();
+            let top = doc.add_layer(Some(g), "top", LayerKind::Pixel).unwrap();
+            paint(&mut doc, top, pattern_b);
+            let img = doc.pixels_mut(top).unwrap();
+            img.fill_rect(10, 6, 12, 9, [0, 0, 0, 0]);
+            img.fill_rect(34, 18, 14, 12, [40, 200, 60, 200]);
+            let id = doc.add_filter_layer(Some(g), "fx", *f).unwrap();
+            doc.layer_mut(id).unwrap().opacity = 0.9;
+            comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+            let gpu = comp.read_back(&ctx.device, &ctx.queue).expect("read back");
+            let cpu = composite_document(&doc);
+            assert!(
+                cpu.iter()
+                    .zip(&composite_without(&doc, id))
+                    .any(|(a, b)| (0..4).any(|k| (a[k] - b[k]).abs() > 0.02)),
+                "{f:?} changes the picture"
+            );
+            compare_with(
+                &format!("{f:?}"),
+                &gpu,
+                &cpu,
+                threshold_flips(*outliers),
+                MAX_ALPHA_DIFF * 2.0,
+                MAX_CODE_DIFF * 2.0,
+            );
+        }
+    });
+}
+
+#[test]
+fn library_effects_drawn_from_canvas_points_are_the_same_in_a_magnified_detail_render() {
+    use nvp_core::FxKind::*;
+    use nvp_core::Transform;
+    let cases = [
+        fx_with(
+            LinearWipe,
+            &[("progress", 0.4), ("angle", 30.0), ("feather", 8.0)],
+        ),
+        fx_with(ShapeWipe, &[("progress", 0.5), ("shape", 2.0)]),
+        fx_with(FractalNoise, &[("scale", 14.0)]),
+        fx_with(Cells, &[("scale", 11.0), ("style", 1.0)]),
+        fx_with(Rays, &[]),
+        fx_with(Checkerboard, &[("size", 6.0), ("angle", 20.0)]),
+    ];
+    run_on_all_adapters(|ctx, comp| {
+        for f in &cases {
+            let mut doc = Document::new(W, H, 72.0);
+            let base = doc.add_layer(None, "base", LayerKind::Pixel).unwrap();
+            paint(&mut doc, base, pattern_a);
+            doc.add_filter_layer(None, "fx", *f).unwrap();
+            comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+            let normal = comp.read_back(&ctx.device, &ctx.queue).unwrap();
+            let view = nvp_gpu::DetailView {
+                camera: Transform::scale_about(2.0, 2.0, (0.0, 0.0))
+                    .then(Transform::translate(-0.5, -0.5)),
+                size: (2 * W, 2 * H),
+                nearest: true,
+            };
+            assert!(comp.compose_detail(
+                &ctx.device,
+                &ctx.queue,
+                &in_space(&doc),
+                view,
+                Vec::new()
+            ));
+            let (_, detail) = comp.read_detail(&ctx.device, &ctx.queue).unwrap();
+            let even: Vec<[f32; 4]> = (0..H)
+                .flat_map(|y| (0..W).map(move |x| (x, y)))
+                .map(|(x, y)| detail[(2 * y * 2 * W + 2 * x) as usize])
+                .collect();
+            compare_sized(&format!("{f:?} at 2x"), &even, &normal);
+        }
+    });
+}
+
+#[test]
+fn particles_match_the_cpu_reference() {
+    use nvp_core::FxKind::Particles;
+    let cases = [
+        fx_with(Particles, &[("clock", 1.5)]),
+        fx_with(
+            Particles,
+            &[
+                ("clock", 2.0),
+                ("emitter", 1.0),
+                ("shape", 1.0),
+                ("size_start", 3.0),
+                ("gravity", 30.0),
+            ],
+        ),
+        fx_with(
+            Particles,
+            &[
+                ("clock", 3.0),
+                ("emitter", 2.0),
+                ("shape", 3.0),
+                ("size_start", 14.0),
+                ("size_end", 10.0),
+                ("turbulence", 40.0),
+            ],
+        ),
+        fx_with(
+            Particles,
+            &[
+                ("clock", 1.0),
+                ("emitter", 3.0),
+                ("shape", 4.0),
+                ("speed", 80.0),
+                ("rate", 200.0),
+            ],
+        ),
+        fx_with(Particles, &[("clock", 2.5), ("shape", 2.0), ("seed", 9.0)]),
+    ];
+    run_on_all_adapters(|ctx, comp| {
+        for f in &cases {
+            let mut doc = Document::new(W, H, 72.0);
+            let base = doc.add_layer(None, "base", LayerKind::Pixel).unwrap();
+            paint(&mut doc, base, pattern_a);
+            let id = doc.add_filter_layer(None, "particles", *f).unwrap();
+            doc.layer_mut(id).unwrap().opacity = 0.9;
+            comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+            let gpu = comp.read_back(&ctx.device, &ctx.queue).expect("read back");
+            let cpu = composite_document(&doc);
+            assert!(
+                cpu.iter()
+                    .zip(&composite_without(&doc, id))
+                    .any(|(a, b)| (0..3).any(|k| (a[k] - b[k]).abs() > 0.02)),
+                "{f:?} draws particles"
+            );
+            compare(&format!("{f:?}"), &gpu, &cpu, 0.0);
+        }
+        // Over nothing: the particles make their own alpha.
+        let mut doc = Document::new(W, H, 72.0);
+        doc.add_filter_layer(None, "particles", cases[1]).unwrap();
+        comp.compose(&ctx.device, &ctx.queue, &in_space(&doc));
+        let gpu = comp.read_back(&ctx.device, &ctx.queue).expect("read back");
+        compare(
+            "particles over nothing",
+            &gpu,
+            &composite_document(&doc),
+            0.0,
+        );
+    });
+}
+
+/// A puppet layer: the GPU draws the bent mesh as textured triangles from the layer's own
+/// pixels; it must match the CPU reference (`nvp_raster::puppet`) plain, moved and turned,
+/// masked, with opacity and a blend mode, and over nothing.
+#[test]
+fn puppet_meshes_match_the_cpu_reference() {
+    use nvp_core::rig::{Puppet, PuppetPin};
+    use nvp_core::{LayerMask, Transform};
+    fn puppet_doc(over_base: bool) -> (Document, nvp_core::LayerId) {
+        let mut doc = Document::new(W, H, 72.0);
+        if over_base {
+            let base = doc.add_layer(None, "base", LayerKind::Pixel).unwrap();
+            paint(&mut doc, base, pattern_b);
+        }
+        let id = doc.add_layer(None, "puppet", LayerKind::Pixel).unwrap();
+        let img = doc.pixels_mut(id).unwrap();
+        for y in 8..38 {
+            for x in 10..60 {
+                img.set_pixel(x, y, pattern_a(x, y));
+            }
+        }
+        let img = doc.pixels(id).unwrap().clone();
+        let mut p = Puppet::build([10, 8, 50, 30], 5, |x, y| {
+            if x < 0 || y < 0 || x >= W as i32 || y >= H as i32 {
+                0
+            } else {
+                img.pixel(x as u32, y as u32)[3]
+            }
+        })
+        .expect("mesh");
+        let mut a = PuppetPin::new(0, [12.0, 22.0]);
+        a.pos = [14.0, 25.0];
+        let mut b = PuppetPin::new(1, [58.0, 22.0]);
+        b.pos = [52.0, 9.0];
+        let c = PuppetPin::new(2, [35.0, 30.0]);
+        p.pins = vec![a, b, c];
+        doc.set_puppet(id, Some(p)).unwrap();
+        (doc, id)
+    }
+    run_on_all_adapters(|ctx, comp| {
+        let mut cases: Vec<(&str, Document)> = Vec::new();
+        let (doc, _) = puppet_doc(true);
+        cases.push(("plain", doc));
+        let (mut doc, id) = puppet_doc(true);
+        doc.layer_mut(id).unwrap().transform =
+            Transform::rotate_about(17.0, (35.0, 22.0)).then(Transform::translate(3.5, -2.25));
+        cases.push(("turned and moved", doc));
+        let (mut doc, id) = puppet_doc(true);
+        let mut m = LayerMask::reveal_all(W, H);
+        set_mask_pixels(&mut m, 20, 0, 50, 45, |x, _| ((x - 20) * 255 / 30) as u8);
+        doc.set_mask(id, Some(m)).unwrap();
+        cases.push(("masked", doc));
+        let (mut doc, id) = puppet_doc(true);
+        doc.layer_mut(id).unwrap().opacity = 0.6;
+        doc.layer_mut(id).unwrap().blend = BlendMode::Multiply;
+        cases.push(("opacity and multiply", doc));
+        let (doc, _) = puppet_doc(false);
+        cases.push(("over nothing", doc));
+        for (label, doc) in &cases {
+            comp.compose(&ctx.device, &ctx.queue, &in_space(doc));
+            let gpu = comp.read_back(&ctx.device, &ctx.queue).expect("read back");
+            let cpu = composite_document(doc);
+            // Both keep the bent picture as 8-bit codes, and the sample place inside a triangle
+            // is interpolated by the card (not bit for bit the CPU's barycentric weights), so a
+            // value right at a rounding step may land one 8-bit step apart: alpha may differ by
+            // one code. Pixel centres on a shared edge may fall to either triangle.
+            compare_with(
+                &format!("puppet {label}"),
+                &gpu,
+                &cpu,
+                0.01,
+                1.5 / 255.0,
+                MAX_CODE_DIFF,
+            );
+        }
+        // The bend is visible: the mesh really moved something.
+        let (doc, id) = puppet_doc(true);
+        let mut flat = doc.clone();
+        flat.set_puppet(id, None).unwrap();
+        let (a, b) = (composite_document(&doc), composite_document(&flat));
+        assert!(a.iter().zip(&b).any(|(x, y)| (x[0] - y[0]).abs() > 0.05));
     });
 }

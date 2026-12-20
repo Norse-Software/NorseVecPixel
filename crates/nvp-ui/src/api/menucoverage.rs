@@ -199,6 +199,12 @@ pub const MENU_ITEMS: &[(&str, MenuBinding)] = &[
         Exempt("menu heading; its items are listed on their own"),
     ),
     ("Document Info…", Bound(&["doc_set_info"])),
+    (
+        "Data Merge…",
+        Bound(&["data_merge_load", "data_merge_preview", "data_merge_export"]),
+    ),
+    ("Preflight…", Bound(&["doc_preflight"])),
+    ("Package…", Bound(&["package_create"])),
     ("Re-develop RAW…", Bound(&["raw_develop"])),
     ("Duplicate Layer", Bound(&["layer_duplicate"])),
     (
@@ -215,6 +221,8 @@ pub const MENU_ITEMS: &[(&str, MenuBinding)] = &[
     ("Expand Stroke", Bound(&["shape_path_op"])),
     ("Export Artboards…", Bound(&["file_export_artboards"])),
     ("Export PDF…", Bound(&["file_export"])),
+    ("Export Lottie…", Bound(&["lottie_export"])),
+    ("Import Lottie…", Bound(&["lottie_import"])),
     ("Export…", Bound(&["file_export"])),
     ("Feather Selection…", Bound(&["selection_modify"])),
     (
@@ -291,10 +299,29 @@ pub const MENU_ITEMS: &[(&str, MenuBinding)] = &[
             "plugin folder and permissions belong to the person; plugin_list shows what is loaded",
         ),
     ),
+    (
+        "Scripts…",
+        Bound(&["script_run", "script_check", "script_list", "script_save"]),
+    ),
     ("Group Mode", Bound(&["layer_set_group_mode"])),
     ("Merge Down", Bound(&["layer_merge"])),
     ("Merge Selected", Bound(&["layer_merge"])),
     ("Merge Visible", Bound(&["layer_merge"])),
+    (
+        "Merge Pictures",
+        Bound(&[
+            "merge_hdr",
+            "merge_focus_stack",
+            "merge_image_stack",
+            "merge_panorama",
+            "layer_auto_align",
+        ]),
+    ),
+    ("HDR Merge…", Bound(&["merge_hdr"])),
+    ("Focus Stack…", Bound(&["merge_focus_stack"])),
+    ("Image Stack…", Bound(&["merge_image_stack"])),
+    ("Panorama…", Bound(&["merge_panorama"])),
+    ("Auto-Align Layers…", Bound(&["layer_auto_align"])),
     (
         "Frequency Separation",
         Bound(&["layer_frequency_separation"]),
@@ -319,10 +346,24 @@ pub const MENU_ITEMS: &[(&str, MenuBinding)] = &[
     ),
     ("No tag", Bound(&["layer_set_tag"])),
     (
+        "Open Example",
+        Exempt("the examples are plain files in examples/effects; file_open opens them"),
+    ),
+    (
         "Open Recent",
         Exempt("the person's recent-files list; file_open opens any allowed file"),
     ),
     ("Open…", Bound(&["file_open"])),
+    (
+        "Copy vector layers as SVG",
+        Exempt("a clipboard preference of the person; agents never use the system clipboard"),
+    ),
+    (
+        "Copy Meme",
+        Exempt(
+            "writes the user's system clipboard, which agents may not do; meme_export writes a file",
+        ),
+    ),
     ("Paste", Bound(&["layer_paste"])),
     (
         "Paste as New Document",
@@ -348,10 +389,21 @@ pub const MENU_ITEMS: &[(&str, MenuBinding)] = &[
     ),
     ("Preferences…", Bound(&["settings_set"])),
     (
+        "Meme…",
+        Bound(&[
+            "meme_templates",
+            "meme_make",
+            "meme_caption_set",
+            "meme_style_set",
+            "meme_template_save",
+        ]),
+    ),
+    (
         "Print…",
         Exempt("sends paper to the person's printer; agents export a PDF instead"),
     ),
     ("Proof Colours", Bound(&["doc_set_colour"])),
+    ("View Transform", Bound(&["view_transform_set"])),
     (
         "Quit",
         Exempt("an agent must not close the program the person is using"),
@@ -361,6 +413,14 @@ pub const MENU_ITEMS: &[(&str, MenuBinding)] = &[
     ("Rasterise Table", Bound(&["layer_rasterise"])),
     ("Rasterise Text", Bound(&["layer_rasterise"])),
     ("Redo", Bound(&["history_redo"])),
+    (
+        "Render Queue…",
+        Bound(&[
+            "render_queue_add",
+            "render_queue_list",
+            "render_queue_cancel",
+        ]),
+    ),
     ("Release Clipping Mask", Bound(&["layer_set_clipped"])),
     ("Rename Layer…", Bound(&["layer_rename"])),
     ("Arrange", Exempt("submenu: its items are listed below")),
@@ -428,6 +488,7 @@ pub const MENU_ITEMS: &[(&str, MenuBinding)] = &[
     ("To guides", Bound(&["settings_set"])),
     ("To other layers", Bound(&["settings_set"])),
     ("To page edges and centre", Bound(&["settings_set"])),
+    ("To equal spacing", Bound(&["settings_set"])),
     (
         "Toggle UI",
         Exempt("interface layout or look, not the document"),

@@ -236,6 +236,7 @@ mod tests {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         }
     }
 

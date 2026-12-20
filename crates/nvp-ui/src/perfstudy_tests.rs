@@ -909,3 +909,68 @@ fn perfstudy_interaction() {
         }
     }
 }
+
+/// R10: files dropped in the window are read on a worker and put in one per frame. Measures the
+/// UI-thread time of every frame (`poll_placing`) while 100 icon SVGs and 3 wallpaper SVGs are
+/// placed in the background, against placing the same files synchronously.
+#[test]
+#[ignore]
+fn perfstudy_background_drop() {
+    let dir = perf_dir();
+    let canvas = (3840, 2160);
+    for (label, files, paths) in [("icon-8", 100usize, 8usize), ("wallpaper-1400", 3, 1400)] {
+        let list: Vec<std::path::PathBuf> = (0..files)
+            .map(|i| {
+                let path = dir.join(format!("{label}-{i}.svg"));
+                if !path.exists() {
+                    let text = if label.starts_with("wallpaper") {
+                        svg_wallpaper(paths)
+                    } else {
+                        svg_icon(i as u64 + 1, paths)
+                    };
+                    std::fs::write(&path, text).unwrap();
+                }
+                path
+            })
+            .collect();
+        let mut sync = fresh_ui(canvas);
+        let s = Instant::now();
+        let mut each = Vec::new();
+        for p in &list {
+            let t = Instant::now();
+            sync.place_file(p).unwrap();
+            each.push(t.elapsed());
+        }
+        let sync_total = s.elapsed();
+        let mut app = fresh_ui(canvas);
+        app.place_async = true;
+        let s = Instant::now();
+        let t = Instant::now();
+        app.place_files(list.clone(), false, false);
+        let mut frames = vec![t.elapsed()];
+        loop {
+            let t = Instant::now();
+            let more = app.poll_placing();
+            frames.push(t.elapsed());
+            if !more {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        let total = s.elapsed();
+        let worst = frames.iter().max().copied().unwrap_or_default();
+        assert_eq!(app.doc.walk().len(), sync.doc.walk().len());
+        println!(
+            "PERF background-drop {label} x{files}: sync per file {} ms (total {:.0} ms on the \
+             UI thread) | background frames {} ms min/median, worst {:.2} ms, {} frames, total \
+             {:.0} ms | load {}",
+            mm(&each),
+            sync_total.as_secs_f64() * 1000.0,
+            mm(&frames),
+            worst.as_secs_f64() * 1000.0,
+            frames.len(),
+            total.as_secs_f64() * 1000.0,
+            load()
+        );
+    }
+}

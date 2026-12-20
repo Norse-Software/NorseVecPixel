@@ -30,9 +30,9 @@ canvas a person watches. `--mcp` starts a program of its own with no window.
 | `--allow-dir DIR` | A folder file commands may read and write (repeatable). Without it agents have **no** file access; there is no fallback to the Pictures folder. `--render` allows the folders of `IN` and `OUT` by itself. |
 | `--groups LIST` | Permission groups, comma separated: `read`, `edit`, `view`, `files`, `settings`, `ai`. Default `read,edit,view,files`. `read` is always on. |
 | `--allow-ai` | Let agents use AI services without a confirmation window (adds the `ai` group). See "AI" below. |
-| `--threads N` | Processor threads for rendering, 0 = all (default). |
+| `--threads N` | Processor threads for rendering, 0 = all cores but two, at least one (default). |
 | `--font-dir DIR` | Also load the fonts in `DIR` (three levels deep, at most 5000 files; repeatable). |
-| `--no-system-fonts` | Load only the `--font-dir` fonts, so text renders the same on every machine. |
+| `--no-system-fonts` | Load only the `--font-dir` fonts and the display fonts that ship with the program (Anton, Oswald, Bebas Neue, Comic Neue), so text renders the same on every machine. |
 | `--config DIR` | Use `DIR` the way the desktop uses `XDG_CONFIG_HOME`: settings (`DIR/norsevecpixel/settings.txt`), gradient presets, macros, patterns and plugins live in `DIR/norsevecpixel/`, laid out as in `~/.config/norsevecpixel/` (so a desktop configuration can be copied in). Without it a private folder is used and removed at exit: the desktop settings of the user who runs the program are never read or written. Agent permissions in that `settings.txt` are ignored; the flags decide. |
 | `--keep-going` | `--run` only: go on after a failed command (the exit code is still 1). |
 | `--job-timeout SECS` | Give up a background job (`file_export` of a picture, `export_run`, `raw_develop`) after `SECS` seconds; `0` = never. Default 14400 (4 hours), or the `NORSEVECPIXEL_JOB_TIMEOUT` environment variable when it is set. The windowed program keeps 600 s unless that variable says otherwise. A job given up this way is also stopped (an export stops at its next layer; a RAW develop runs to its end and its answer is dropped), so a new try of an export never runs beside the old one. |

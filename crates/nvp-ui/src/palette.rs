@@ -169,6 +169,16 @@ fn build() -> Vec<Entry> {
             Document,
             Do(|u| u.ask_for_path(FileAction::ExportPdf)),
         ),
+        e(
+            "File > Export Lottie…",
+            Document,
+            Do(|u| u.ask_for_path(FileAction::ExportLottie)),
+        ),
+        e(
+            "File > Import Lottie…",
+            Nothing,
+            Do(|u| u.ask_for_path(FileAction::ImportLottie)),
+        ),
         e("File > Print…", Document, Act(Action::Print)),
         e(
             "File > Batch Process…",
@@ -271,11 +281,27 @@ fn build() -> Vec<Entry> {
             Nothing,
             Do(Ui::paste_as_new_document),
         ),
+        e("Edit > Copy Meme", Document, Do(Ui::copy_meme_notice)),
         // Document
         e(
             "Document > Document Info…",
             Document,
             Do(|u| u.info_dialog = Some(u.doc.info().clone())),
+        ),
+        e(
+            "Document > Data Merge…",
+            Document,
+            Do(|u| u.merge.open = true),
+        ),
+        e(
+            "Document > Preflight…",
+            Document,
+            Do(|u| u.flight.preflight_open = true),
+        ),
+        e(
+            "Document > Package…",
+            Document,
+            Do(|u| u.flight.package_open = true),
         ),
         e(
             "Document > Crop to Selection",
@@ -377,7 +403,11 @@ fn build() -> Vec<Entry> {
                 }
             }),
         ),
-        e("Pixel > New Mask > Invert Mask", Mask, Do(Ui::invert_mask)),
+        e(
+            "Pixel > New Mask > Invert Mask",
+            Mask,
+            Act(Action::InvertMask),
+        ),
         e("Pixel > New Mask > Apply Mask", Mask, Do(Ui::apply_mask)),
         e("Pixel > New Mask > Delete Mask", Mask, Do(Ui::delete_mask)),
         // Layer
@@ -522,6 +552,31 @@ fn build() -> Vec<Entry> {
             "Vector > Repeat > Along Path…",
             Layers2,
             Do(|u| u.open_repeat_dialog(crate::pathops2ui::RepeatMode::AlongPath)),
+        ),
+        e(
+            "Layer > Merge Pictures > HDR Merge…",
+            Layers2,
+            Do(|u| u.open_merge_dialog(crate::mergepics::Method::Hdr)),
+        ),
+        e(
+            "Layer > Merge Pictures > Focus Stack…",
+            Layers2,
+            Do(|u| u.open_merge_dialog(crate::mergepics::Method::Focus)),
+        ),
+        e(
+            "Layer > Merge Pictures > Image Stack…",
+            Layers2,
+            Do(|u| u.open_merge_dialog(crate::mergepics::Method::Stack)),
+        ),
+        e(
+            "Layer > Merge Pictures > Panorama…",
+            Layers2,
+            Do(|u| u.open_merge_dialog(crate::mergepics::Method::Panorama)),
+        ),
+        e(
+            "Layer > Merge Pictures > Auto-Align Layers…",
+            Layers2,
+            Do(|u| u.open_merge_dialog(crate::mergepics::Method::Align)),
         ),
         e(
             "Vector > Arrange Along Path…",
@@ -700,6 +755,15 @@ fn build() -> Vec<Entry> {
         e("View > Show Guides", Document, Act(Action::ToggleGuides)),
         e("View > Show Grid", Document, Act(Action::ToggleGrid)),
         e("View > Snapping", Nothing, Act(Action::ToggleSnapping)),
+        e(
+            "View > Snapping > To equal spacing",
+            Nothing,
+            Do(|u| {
+                let mut aids = u.settings.aids.clone();
+                aids.snap.to_spacing = !aids.snap.to_spacing;
+                u.apply_aids(aids);
+            }),
+        ),
         e("View > Toggle UI", Nothing, Act(Action::TogglePanels)),
         e("View > View Mask", Mask, Act(Action::ViewMask)),
         e(
@@ -729,6 +793,12 @@ fn build() -> Vec<Entry> {
             Do(crate::modeui::toggle_gamut),
         ),
         // Window
+        e("Window > Meme…", Nothing, Do(|u| u.meme.open = true)),
+        e(
+            "File > Render Queue…",
+            Nothing,
+            Do(|u| u.render_queue.open = true),
+        ),
         e(
             "Window > Plugins…",
             Nothing,
@@ -738,6 +808,7 @@ fn build() -> Vec<Entry> {
                 u.plugins.ensure_loaded(dir.as_deref());
             }),
         ),
+        e("Plugins > Scripts…", Nothing, Do(|u| u.scripts.open = true)),
         e(
             "Window > Reset Panel Layout",
             Nothing,

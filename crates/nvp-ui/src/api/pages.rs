@@ -1,4 +1,4 @@
-//! Pages and the Export persona: page margins, bleed, numbering sections, page order, page
+//! Pages and the Export panel: page margins, bleed, numbering sections, page order, page
 //! masters, changing slices and presets after they were made, and running the export setup
 //! (what the Export panel's Export button does).
 
@@ -631,6 +631,8 @@ fn export_run(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
                     output: nvp_io::Output::Rgb,
                     indexed: None,
                     blend: doc.blend_space(),
+                    animation: None,
+                    display: doc.scene_view(),
                 };
                 crate::guardio::write_part("export.image", &item.file, |tmp| {
                     nvp_io::write_image_linear_with(tmp, picture.0, picture.1, &picture.2, &options)

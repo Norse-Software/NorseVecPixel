@@ -7,7 +7,11 @@ or changing one, press **Reload plugins**.
 A plugin runs in a sandbox. It can import nothing (no files, no network, no clock), it gets only the
 pixels and numbers of the action the user starts, and every call has a limit of work and memory:
 a plugin that loops forever or asks for too much is stopped and the user is told. This is
-interface version 1 (pixel filters, menu commands, file formats and AI services).
+interface version 2: everything of version 1 (pixel filters, menu commands, file formats and AI
+services; version 1 plugins load unchanged) plus, for menu commands, reading pixels, the selection
+and layer contents, and answering with the program's own registry commands (see
+[Interface version 2](#interface-version-2)). Without compiling anything, the same registry
+commands can also be automated with [scripts](#scripts).
 
 ## manifest.json
 
@@ -112,6 +116,106 @@ changed and the user is told which operation failed. A plugin cannot change a lo
 it can only unlock it with an explicit `set_locked` operation first. If the document changes
 while the plugin is thinking, the answer is dropped.
 
+## Interface version 2
+
+A module whose `nvp_abi_version` returns `2` speaks version 2 (a module that returns `1` keeps
+working exactly as before). Version 2 changes nothing in the exports; it adds three things to the
+JSON of menu commands, declared in a manifest with `"manifest_version": 2`:
+
+```json
+{"format": "norsevecpixel-plugin", "manifest_version": 2, "id": "star-ring", ...,
+ "permissions": ["edit"],
+ "commands": [{"id": "ring", "name": "Ring of stars", "reads": ["pixels", "selection", "contents"]}]}
+```
+
+A manifest that uses `permissions` or `reads` needs a version 2 module, or the plugin is not
+loaded.
+
+**Reads (copied in, bounded).** A command lists what it wants besides the document summary; the
+input then has `"abi": 2` and:
+
+| read | what the input holds |
+|---|---|
+| `pixels` | `{"layer", "x", "y", "width", "height", "aligned", "rgba"}`: the selected pixel layer's own pixels cut to the selection's bounds (or to its content), RGBA8 sRGB straight alpha as base64. `aligned` is true when the layer is not moved, scaled or turned (its pixels are canvas pixels). At most 4 million pixels, else the command is not run and the user is told to select a smaller part. |
+| `selection` | `{"x", "y", "width", "height", "mask"}` (one byte per pixel, base64) or `null` without a selection; at most 16 million pixels. |
+| `contents` | a list with what `layer_get` answers for each selected layer (at most 50): text and its styling, shape paths and paints, effects, masks, keys ... (see `docs/API.md`). |
+
+**Calls.** The answer may hold, next to `ops`, a list of registry calls (at most 2000):
+
+```json
+{"message": "Made 12 stars", "ops": [{"op": "add_layer", "name": "Star ring", "kind": "group"}],
+ "calls": [{"name": "shape_add", "args": {"kind": "star", "rect": [10, 10, 40, 40], "parent": "Star ring"}},
+           {"name": "layer_set_opacity", "args": {"layer": "Star ring", "opacity": 0.8}}]}
+```
+
+They are the SAME commands agents use (`docs/API.md`): masks, adjustment and filter settings,
+layer effects, animation keys, text, shapes, everything the registry offers. They run after the
+operations, in order, and the operations and all calls are ONE undo step; if one call fails,
+everything (operations included) is taken back and the user is told which call failed and why.
+Layers are named in calls by id, by exact name or `"selected"`, so a call can name a layer an
+operation just made by its name.
+
+**Permissions.** `permissions` lists the command groups the plugin's calls need, out of `edit`
+(change the document), `view` (zoom, which document and layers are selected) and `files` (open,
+save, export inside the folders the user allows agents). Looking (`read`) is always allowed. AI
+services and preferences are never given to a plugin. Nothing is granted by installing: in
+Window > Plugins the user ticks, per plugin, which declared groups its commands may use (saved as
+`plugin_perms_<id>` in settings.txt; untick to take it back). A call of a group that is not
+ticked fails the whole answer. Calls can never steer the undo history or transactions, start
+scripts or plugins, or take pictures of the window (`tx_*`, `history_*`, `script_run`,
+`plugin_run`, `render_screenshot`).
+
+`plugin_list` (agents) shows each plugin's `interface`, `permissions` and `granted` groups.
+
+## Scripts
+
+Scripts automate the registry without compiling anything: Plugins > Scripts (an editor with
+Check, Run, Stop, the output, and a folder of saved scripts, `~/.config/norsevecpixel/scripts/`,
+one `<name>.json` each), `script_run` for agents, and `norsevecpixel --run file.json` headless
+(a plain list of `{"name", "args"}` objects is a script too, so older `--run` files work as
+before). The language is interpreted by the program itself (`crates/nvp-ui/src/script/`); it has
+no I/O of its own: everything goes through registry commands, checked like an agent's calls.
+
+A script is a JSON list of statements, or `{"name", "description", "vars": {...}, "script": [...]}`.
+Statements:
+
+| statement | meaning |
+|---|---|
+| `{"name": "cmd", "args": {...}, "as": "x", "try": true}` | run a registry command; `as` keeps its answer; with `try` a failure does not stop the script and `x` becomes `{"ok": false, "error": "..."}` |
+| `{"let": {"x": value, ...}}` | set variables (one scope for the whole script; at most 1000) |
+| `{"if": cond, "then": [...], "else": [...]}` | |
+| `{"for": "i", "from": a, "to": b, "step": s, "do": [...]}` | both ends included, step 1 by default, never 0 |
+| `{"for": "x", "in": list, "do": [...]}` | over a list, or over the keys of an object |
+| `{"while": cond, "do": [...]}` | |
+| `{"break": true}`, `{"continue": true}` | innermost loop (only allowed inside one) |
+| `{"print": value}` | a line of output |
+| `{"fail": value}` | stop with this reason |
+
+Keys starting with `#` are comments. Values: in `args` and `let` a text starting with `=` is an
+expression, `${expr}` inside any other text is replaced by its value (`==` at the start is a plain
+`=`, `$${` a plain `${`); in `if`, `while`, `from`, `to`, `step` and `in` a text is always an
+expression. Expressions: numbers, `'text'` or `"text"`, `true`, `false`, `null`, variables,
+`[a, b]`, `a.field`, `a[i]` (negative counts from the end), `+` (numbers, texts, lists),
+`- * / %`, `== != < <= > >=`, `&& || !` (or `and or not`), and the functions `len abs floor ceil
+round(x, digits) sqrt sin cos atan2 pi min max str num int range(n | a, b[, step]) keys contains
+join split append get(obj, key, default) hex(r, g, b[, a]) rand(seed[, n]) upper lower`. Whole
+numbers are passed to commands as integers.
+
+Limits (all stop the run with a reason, never the program): 1 MB of script text, 20 000
+statements, blocks 32 deep, expressions 4000 characters and 64 deep, values 64 deep, texts 1 MB,
+lists 100 000 items, 64 MB of variables, 5 million steps (statements plus expression nodes),
+100 000 command calls, and a time limit (60 s for `script_run`, ten minutes in the window, the job
+time limit headless). Stop (window) ends a run between two steps. Deterministic: no clock, no
+real randomness (`rand` is a hash of its arguments), no file or network access of its own.
+
+Undo: a run from the window or `script_run` is ONE undo step (inside an agent's open transaction
+if there is one); when it fails or is stopped, what it did is undone unless the person (window)
+or agent (`keep`) says otherwise. A command that opens or switches documents closes off what was
+done to the old document as its own step, so nothing is ever undone on the wrong document.
+Permissions: scripts in the window use the groups ticked there (look, change, view by default;
+files and AI only when ticked); `script_run` uses the agent's own groups; `--run` the `--groups`
+of the headless program.
+
 ## File formats
 
 A plugin can read and/or write a picture file format. In the manifest:
@@ -193,10 +297,12 @@ Any language that makes a WebAssembly module without imports will do. For Rust t
   `command`, `import`, `export`, `ai_build`, `ai_parse`) and write `export_plugin!(MyPlugin);` once.
   The macro writes the exported functions of this document. It brings typed input and answers for
   commands (`CommandInput`, `Reply`, `Op`), `Image` and `Picture` for filters and file formats, and
-  the AI types.
-- `sdk/examples/warm-tint`: a pixel filter. `sdk/examples/number-layers`: a menu command. Each has
-  a `manifest.json` next to its source.
-- `sdk/build-examples.sh` builds both for `wasm32-unknown-unknown` and puts ready folders in
+  the AI types. The SDK speaks version 2: `CommandInput::{pixels, selection, contents}` hold the
+  reads, `Reply::call(name, args)` adds a registry call.
+- `sdk/examples/warm-tint`: a pixel filter. `sdk/examples/number-layers`: a menu command.
+  `sdk/examples/star-ring`: a version 2 command that draws editable stars with `shape_add` calls
+  (it asks for the `edit` permission). Each has a `manifest.json` next to its source.
+- `sdk/build-examples.sh` builds them for `wasm32-unknown-unknown` and puts ready folders in
   `dist/plugins/`; copy them into the plugin folder and press Reload plugins. A new plugin: copy an
   example folder, add it to `sdk/Cargo.toml`, change the manifest and the code. Keep the `wasm`
   file name in the manifest equal to the crate name with `_` instead of `-`.

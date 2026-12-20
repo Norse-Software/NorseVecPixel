@@ -82,6 +82,11 @@ fn in_selection(app: &mut Ui, p: (f32, f32)) -> bool {
 fn in_vector_selection(app: &mut Ui, p: (f32, f32)) -> bool {
     app.selection().into_iter().any(|id| {
         let kind_ok = app.is_vector_object(id)
+            || app.is_placed_picture(id)
+            || app
+                .doc
+                .layer(id)
+                .is_some_and(|l| l.kind == LayerKind::Pixel && !l.locked)
             || app
                 .doc
                 .layer(id)
@@ -207,6 +212,10 @@ impl Ui {
         {
             return Some(ids.clone());
         }
+        // Playback is a gesture too: only the animated layers change from frame to frame.
+        if let Some(ids) = self.anim_playing_layers() {
+            return Some(ids);
+        }
         None
     }
 
@@ -234,7 +243,8 @@ impl Ui {
             return pick_layer_in(&self.doc, p, self.isolated());
         }
         self.doc.walk().into_iter().rev().find(|&id| {
-            if !self.pickable(id) || !self.shown(id) || !self.is_vector_object(id) {
+            let picture = self.is_placed_picture(id);
+            if !self.pickable(id) || !self.shown(id) || !(picture || self.is_vector_object(id)) {
                 return false;
             }
             if self.doc.vector(id).is_some() {
@@ -252,6 +262,30 @@ impl Ui {
             let (x, y) = inv.apply(p);
             x >= 0.0 && y >= 0.0 && img.pixel(x as u32, y as u32)[3] > 0
         })
+    }
+
+    /// Whether layer `id` is a placed picture rather than a painted layer: a plain pixel layer
+    /// whose pixels are not the size of the canvas, or that was moved, scaled or turned. The
+    /// Vector focus lets such a layer be picked and dragged (a pasted or dropped PNG), while a
+    /// sketch painted over the whole canvas is still never grabbed.
+    pub fn is_placed_picture(&self, id: LayerId) -> bool {
+        let Some(layer) = self.doc.layer(id) else {
+            return false;
+        };
+        if layer.kind != LayerKind::Pixel || self.is_vector_object(id) || layer.locked {
+            return false;
+        }
+        let Some(img) = self.doc.pixels(id) else {
+            return false;
+        };
+        let (w, h) = self.doc.canvas_size();
+        if img.width() != w || img.height() != h || !layer.transform.is_identity() {
+            return true;
+        }
+        // A picture placed at the size of the page looks like a sketch painted over the whole
+        // page: it counts as a picture (picked by a click) only when it was placed in this
+        // session. A layer selected on purpose is dragged by `in_vector_selection` anyway.
+        self.placed_pictures.contains(&id)
     }
 
     /// Whether layer `id` and every group around it are visible.
@@ -350,7 +384,13 @@ fn dragged(d: &MoveDrag, p: (f32, f32), mods: Mods) -> Transform {
 fn start_snapping(app: &mut Ui, lead: LayerId, group: &[LayerId], handle: Handle) {
     app.move_snap = None;
     app.move_box = None;
-    if handle != Handle::Move || !app.settings.aids.snap.on {
+    if !matches!(handle, Handle::Move | Handle::Scale { .. }) || !app.settings.aids.snap.on {
+        return;
+    }
+    if matches!(handle, Handle::Scale { .. }) {
+        // Scaling snaps the handle being dragged to lines (the canvas edges and middle, guides,
+        // other layers); no box and no equal spacing.
+        app.move_snap = Some(app.build_snap_targets(&[lead]));
         return;
     }
     let moving: Vec<LayerId> = std::iter::once(lead).chain(group.iter().copied()).collect();
@@ -358,7 +398,10 @@ fn start_snapping(app: &mut Ui, lead: LayerId, group: &[LayerId], handle: Handle
         .iter()
         .filter_map(|&id| app.canvas_bounds(id))
         .reduce(|a, b| a.union(b));
-    app.move_snap = Some(app.build_snap_targets(&moving));
+    let mut targets = app.build_snap_targets(&moving);
+    // The neighbours for equal spacing, worked out once for the whole drag.
+    targets.spacing = app.move_box.and_then(|b| app.build_spacing(&moving, b));
+    app.move_snap = Some(targets);
 }
 
 /// The pointer position, moved so that the edge or middle of the box being dragged lands on a
@@ -374,10 +417,37 @@ fn snap_move(app: &mut Ui, d: &MoveDrag, at: (f32, f32), zoom: f32) -> (f32, f32
         x1: b0.x1 + dx,
         y1: b0.y1 + dy,
     };
-    let ((ox, oy), hits) = targets.snap_box(moved, crate::snap::TOLERANCE_PX / zoom.max(1e-3));
+    let ((ox, oy), hits) =
+        targets.snap_box_spaced(moved, crate::snap::TOLERANCE_PX / zoom.max(1e-3));
     app.snap_hits.xs.extend(hits.xs);
     app.snap_hits.ys.extend(hits.ys);
+    app.snap_hits.gaps.extend(hits.gaps);
     (at.0 + ox, at.1 + oy)
+}
+
+/// The pointer position, moved so that the handle being dragged lands on a nearby snap line
+/// (`xfbox::snap_scale_at`); the lines used are remembered so they are drawn.
+fn snap_scale(
+    app: &mut Ui,
+    d: &MoveDrag,
+    handle: (i8, i8),
+    at: (f32, f32),
+    zoom: f32,
+    free: bool,
+) -> (f32, f32) {
+    let Some(targets) = &app.move_snap else {
+        return at;
+    };
+    let tol = crate::snap::TOLERANCE_PX / zoom.max(1e-3);
+    let (out, hx, hy) =
+        xfbox::snap_scale_at(targets, d.eff, d.content, handle, d.grab, at, tol, free);
+    if let Some(l) = hx {
+        app.snap_hits.xs.push(l);
+    }
+    if let Some(l) = hy {
+        app.snap_hits.ys.push(l);
+    }
+    out
 }
 
 /// Mouse handling for the Move tool.
@@ -598,6 +668,10 @@ fn handle_pointer(response: &Response, ui: &egui::Ui, app: &mut Ui, xf: Xf) {
         let mut at = xf.to_doc(pos);
         if d.handle == Handle::Move && !ui.input(|i| i.modifiers.alt) {
             at = snap_move(app, &d, at, xf.zoom);
+        } else if let Handle::Scale { hx, hy } = d.handle
+            && !ui.input(|i| i.modifiers.alt)
+        {
+            at = snap_scale(app, &d, (hx, hy), at, xf.zoom, mods.shift);
         }
         let new = dragged(&d, at, mods);
         if let Some(l) = app.doc.layer_mut(d.layer) {
@@ -917,5 +991,41 @@ mod tests {
         ui.settings.aids.snap.on = true;
         start_snapping(&mut ui, lead, &[], Handle::Rotate);
         assert!(ui.move_snap.is_none());
+    }
+
+    #[test]
+    fn a_dragged_layer_snaps_to_equal_gaps_between_its_neighbours_and_shows_them() {
+        let mut ui = Ui::new();
+        for (name, x0, x1) in [("left", 100.0, 200.0), ("right", 400.0, 500.0)] {
+            ui.selected = None;
+            ui.add_shape(name, vec![nvp_vector::rectangle(x0, 100.0, x1, 160.0)]);
+        }
+        ui.selected = None;
+        ui.add_shape(
+            "moving",
+            vec![nvp_vector::rectangle(20.0, 300.0, 80.0, 340.0)],
+        );
+        let lead = ui.selected.expect("moving");
+        // No guides or page lines in the way of the test.
+        ui.settings.aids.snap.to_canvas = false;
+        start_snapping(&mut ui, lead, &[], Handle::Move);
+        assert!(
+            ui.move_snap.as_ref().is_some_and(|t| t.spacing.is_some()),
+            "the neighbours are found once, at the start of the drag"
+        );
+        let mut d = drag_with(Handle::Move, (50.0, 320.0));
+        d.layer = lead;
+        // Dragged so the box is at 268..328 x 110..150: equal gaps of 70 put it at 270.
+        let at = snap_move(&mut ui, &d, (298.0, 130.0), 1.0);
+        assert_eq!(at.0, 300.0, "pulled 2 to the right");
+        assert_eq!(ui.snap_hits.gaps.len(), 2);
+        assert!(ui.snap_hits.gaps.iter().all(|g| g.length() == 70.0));
+        // Its own switch turns it off for the next drag.
+        ui.snap_hits = Default::default();
+        ui.settings.aids.snap.to_spacing = false;
+        start_snapping(&mut ui, lead, &[], Handle::Move);
+        let at = snap_move(&mut ui, &d, (298.0, 130.0), 1.0);
+        assert_ne!(at.0, 300.0);
+        assert!(ui.snap_hits.gaps.is_empty());
     }
 }

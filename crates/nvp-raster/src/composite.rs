@@ -70,6 +70,12 @@ impl Watch {
     fn step(&self) {
         self.done.fetch_add(1, Ordering::Relaxed);
     }
+
+    /// Sets the progress by hand (work that is not a layer composite: merges of pictures).
+    pub fn set_progress(&self, done: usize, total: usize) {
+        self.total.store(total, Ordering::Relaxed);
+        self.done.store(done, Ordering::Relaxed);
+    }
 }
 
 thread_local! {
@@ -370,6 +376,143 @@ pub(crate) fn pixel_layer_in(
             }
             *out = if acc[3] > 0.0 {
                 [acc[0] / acc[3], acc[1] / acc[3], acc[2] / acc[3], acc[3]]
+            } else {
+                [0.0; 4]
+            };
+        }
+    });
+    buf
+}
+
+/// The canvas pixels a 3D or motion-blurred layer can reach through its samples (all of the
+/// canvas when part of it lies behind the horizon).
+pub(crate) fn projected_rect(
+    img: &TiledImage,
+    space: &nvp_core::space3d::Shown,
+    w: u32,
+    h: u32,
+) -> Rect {
+    let r = (
+        -2.0,
+        -2.0,
+        f64::from(img.width()) + 2.0,
+        f64::from(img.height()) + 2.0,
+    );
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for m in &space.maps {
+        let Some(b) = m.bounds_of(r) else {
+            return Rect::full(w, h);
+        };
+        x0 = x0.min(b.0);
+        y0 = y0.min(b.1);
+        x1 = x1.max(b.2);
+        y1 = y1.max(b.3);
+    }
+    if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+        return Rect::EMPTY;
+    }
+    let cx = |v: f64| v.clamp(0.0, f64::from(w)) as u32;
+    let cy = |v: f64| v.clamp(0.0, f64::from(h)) as u32;
+    Rect {
+        x0: cx(x0.floor() - 2.0),
+        y0: cy(y0.floor() - 2.0),
+        x1: cx(x1.ceil() + 2.0),
+        y1: cy(y1.ceil() + 2.0),
+    }
+}
+
+/// The canvas -> layer maps of a 3D or blurred layer as the GPU gets them (f32, rows first).
+pub(crate) fn projected_rows(space: &nvp_core::space3d::Shown) -> Vec<[f32; 9]> {
+    space
+        .maps
+        .iter()
+        .take(nvp_core::space3d::MAX_BLUR_SAMPLES)
+        .filter_map(|m| m.inverse().map(|i| i.to_f32()))
+        .collect()
+}
+
+/// A 3D or motion-blurred layer as linear straight-alpha canvas pixels in `r`: for each pixel
+/// the average over the samples of the bilinear, premultiplied lookup through each map (its
+/// mask, if any, multiplied in), then the light's shade. Written out exactly as the GPU shader
+/// (`space_sample` in blend.wgsl) computes it.
+pub(crate) fn projected_layer_in(
+    img: &TiledImage,
+    mask: Option<&LayerMask>,
+    space: &nvp_core::space3d::Shown,
+    _w: u32,
+    r: Rect,
+    mut buf: Vec<[f32; 4]>,
+    sp: BlendSpace,
+) -> Vec<[f32; 4]> {
+    let rw = r.width();
+    buf.clear();
+    buf.resize(rw * r.height(), [0.0; 4]);
+    let rows = projected_rows(space);
+    if rw == 0 || r.height() == 0 || rows.is_empty() {
+        return buf;
+    }
+    let n = rows.len() as f32;
+    let shade = space.shade;
+    let mask_value = |ix: i64, iy: i64| -> f32 {
+        let Some(m) = mask else { return 1.0 };
+        if ix < 0 || iy < 0 {
+            f32::from(m.default_value()) / 255.0
+        } else {
+            f32::from(m.value(ix as u32, iy as u32)) / 255.0
+        }
+    };
+    par_chunks(&mut buf, rw, |first, chunk| {
+        for (j, out) in chunk.iter_mut().enumerate() {
+            let (x, y) = (
+                r.x0 as usize + (first + j) % rw,
+                r.y0 as usize + (first + j) / rw,
+            );
+            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let mut acc = [0.0f32; 4];
+            for m in &rows {
+                let wv = m[6] * cx + m[7] * cy + m[8];
+                if wv <= 1e-9 {
+                    continue;
+                }
+                let s = (
+                    (m[0] * cx + m[1] * cy + m[2]) / wv - 0.5,
+                    (m[3] * cx + m[4] * cy + m[5]) / wv - 0.5,
+                );
+                let taps = bilinear_taps(s);
+                let mut one = [0.0f32; 4];
+                for (ix, iy, weight) in taps {
+                    if ix < 0 || iy < 0 {
+                        continue;
+                    }
+                    let p = sp.pixel(img, ix as u32, iy as u32);
+                    let pm = [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]];
+                    for c in 0..4 {
+                        one[c] += weight * pm[c];
+                    }
+                }
+                if mask.is_some() {
+                    let mv: f32 = taps
+                        .iter()
+                        .map(|&(ix, iy, weight)| weight * mask_value(ix, iy))
+                        .sum();
+                    for v in &mut one {
+                        *v *= mv;
+                    }
+                }
+                for c in 0..4 {
+                    acc[c] += one[c];
+                }
+            }
+            for v in &mut acc {
+                *v /= n;
+            }
+            *out = if acc[3] > 0.0 {
+                [
+                    acc[0] / acc[3] * shade[0],
+                    acc[1] / acc[3] * shade[1],
+                    acc[2] / acc[3] * shade[2],
+                    acc[3],
+                ]
             } else {
                 [0.0; 4]
             };
@@ -1064,6 +1207,56 @@ fn render_onto(
         }
         // The layer's pixels, and the rectangle outside which they are exactly transparent.
         let (src, inside) = match layer.kind {
+            LayerKind::Pixel if doc.shown_space(id).is_some() => {
+                // A 3D or motion-blurred layer: its own mask is folded into the samples.
+                let Some(picture) = crate::warp::display_image(doc, id) else {
+                    continue;
+                };
+                let Some(space) = doc.shown_space(id) else {
+                    continue;
+                };
+                let mask = doc
+                    .mask(id)
+                    .filter(|_| layer.mask_enabled && layer.warp.is_none());
+                let rect = projected_rect(picture.image(), space, w, h);
+                let data = projected_layer_in(
+                    picture.image(),
+                    mask,
+                    space,
+                    w,
+                    rect,
+                    std::mem::take(&mut spare),
+                    sp,
+                );
+                let src = Src { data, rect };
+                let blender = Blender {
+                    mask: None,
+                    eff: Transform::IDENTITY,
+                    inv: None,
+                    blend: layer.blend,
+                    opacity: layer.opacity,
+                    clipped: layer.clipped,
+                    blend_if: layer.blend_if.filter(|b| !b.is_open()),
+                    edges: false,
+                    encoded: sp.is_encoded(),
+                };
+                blend_layer(&mut out, w, h, &src, rect, &blender, &mut blocks);
+                bound = bound.union(rect);
+                spare = src.data;
+                continue;
+            }
+            LayerKind::Pixel if doc.puppet(id).is_some() => {
+                // A puppet's mesh is drawn straight onto the canvas grid (its points through
+                // the layer's transform), one resampling like the GPU's mesh pass.
+                let Some(shown) = crate::puppet::render_on_canvas(doc, id) else {
+                    continue;
+                };
+                let t =
+                    nvp_core::Transform::translate(shown.offset.0 as f32, shown.offset.1 as f32);
+                let rect = layer_rect(&shown.image, t, w, h);
+                let data = pixel_layer_in(&shown.image, t, w, rect, std::mem::take(&mut spare), sp);
+                (Src { data, rect }, rect)
+            }
             LayerKind::Pixel => {
                 let Some(shown) = crate::warp::display_image(doc, id) else {
                     continue;

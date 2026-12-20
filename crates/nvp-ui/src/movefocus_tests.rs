@@ -336,3 +336,167 @@ fn ctrl_d_deselects_layers_and_pixels_together() {
     rig.key(&mut s.ui, egui::Key::D, egui::Modifiers::COMMAND);
     assert!(s.ui.selected.is_none());
 }
+
+/// Places a 200 x 100 picture at (20, 40) of the scene's page, with nothing selected.
+fn with_picture(s: &mut Scene) -> LayerId {
+    s.ui.place_image(
+        "logo".into(),
+        nvp_io::Rgba8Image {
+            width: 200,
+            height: 100,
+            data: vec![200; 200 * 100 * 4],
+            source_profile: None,
+        },
+    );
+    let pic = s.ui.selected.expect("placed picture");
+    s.ui.doc.layer_mut(pic).expect("layer").transform = Transform::translate(20.0, 40.0);
+    s.ui.deselect_layers();
+    remember(&s.ui);
+    pic
+}
+
+/// A placed picture (tester report): in the Vector focus a click on it selects it, a drag on the
+/// selected picture moves it (no band), and a drag on the page beside it still draws a band.
+#[test]
+fn a_placed_picture_can_be_picked_and_moved_in_the_vector_focus() {
+    let mut s = scene();
+    let pic = with_picture(&mut s);
+    let mut rig = Rig::new(&mut s.ui);
+    rig.click(&mut s.ui, screen((120.0, 90.0)), NONE);
+    assert_eq!(
+        s.ui.selected,
+        Some(pic),
+        "a click on the picture selects it"
+    );
+    assert!(s.ui.rubber.is_none());
+
+    rig.drag(
+        &mut s.ui,
+        screen((120.0, 90.0)),
+        screen((160.0, 110.0)),
+        NONE,
+    );
+    assert!(moved(&s.ui, pic), "the drag moved the picture");
+    assert!(s.ui.rubber.is_none(), "no band was drawn");
+
+    // Selected by other means (the Layers panel), a drag inside it moves it too.
+    remember(&s.ui);
+    s.ui.deselect_layers();
+    s.ui.select_only(pic);
+    rig.drag(
+        &mut s.ui,
+        screen((170.0, 100.0)),
+        screen((150.0, 90.0)),
+        NONE,
+    );
+    assert!(moved(&s.ui, pic));
+
+    // The painted sketch is still never grabbed.
+    assert!(!moved(&s.ui, s.sketch));
+}
+
+/// A picture placed at the size of the page (identity transform) is still a picture: a click on
+/// it picks it (nothing vector lies above it), a drag moves it. A sketch painted over the whole
+/// page is not picked by a click, and moves only when it was selected on purpose.
+#[test]
+fn a_full_page_placed_picture_is_picked_and_a_full_page_sketch_is_not() {
+    let mut s = scene();
+    s.ui.place_image(
+        "backdrop".into(),
+        nvp_io::Rgba8Image {
+            width: 600,
+            height: 400,
+            data: vec![180; 600 * 400 * 4],
+            source_profile: None,
+        },
+    );
+    let pic = s.ui.selected.expect("placed picture");
+    assert!(s.ui.doc.layer(pic).unwrap().transform.is_identity());
+    s.ui.deselect_layers();
+    remember(&s.ui);
+    let mut rig = Rig::new(&mut s.ui);
+    rig.click(&mut s.ui, screen((100.0, 80.0)), NONE);
+    assert_eq!(
+        s.ui.selected,
+        Some(pic),
+        "a click on the placed picture picks it"
+    );
+    rig.drag(
+        &mut s.ui,
+        screen((100.0, 80.0)),
+        screen((140.0, 100.0)),
+        NONE,
+    );
+    assert!(moved(&s.ui, pic), "a plain drag moves the selected picture");
+    assert!(s.ui.rubber.is_none());
+    assert!(!moved(&s.ui, s.sketch));
+
+    // Without the picture, the full-page sketch is not picked by a click ...
+    let mut s = scene();
+    let mut rig = Rig::new(&mut s.ui);
+    rig.click(&mut s.ui, screen((100.0, 80.0)), NONE);
+    assert!(s.ui.selection().is_empty(), "the sketch is not picked");
+    // ... but selected on purpose (Layers panel), a drag inside it moves it.
+    s.ui.select_only(s.sketch);
+    rig.drag(
+        &mut s.ui,
+        screen((100.0, 80.0)),
+        screen((140.0, 100.0)),
+        NONE,
+    );
+    assert!(moved(&s.ui, s.sketch), "a selected sketch is dragged");
+}
+
+/// Scaling a picture by a handle snaps the handle to the canvas edges and middle lines (4.26):
+/// a side handle dragged near the page's middle line lands on it, and a corner near the right
+/// edge puts the picture's right edge exactly on the page edge.
+#[test]
+fn scaling_a_picture_by_a_handle_snaps_to_the_page() {
+    let mut s = scene();
+    let pic = with_picture(&mut s);
+    s.ui.select_only(pic);
+    let mut rig = Rig::new(&mut s.ui);
+    // The right side handle (220, 90) dragged to x = 297: the middle line is at 300.
+    rig.drag(
+        &mut s.ui,
+        screen((220.0, 90.0)),
+        screen((297.0, 90.0)),
+        NONE,
+    );
+    let b = s.ui.doc.canvas_bounds(pic).expect("bounds");
+    assert!(
+        (b.x1 - 300.0).abs() < 0.01,
+        "the right edge snapped to the middle line: {}",
+        b.x1
+    );
+
+    // A corner (now at (300, 140)) dragged to (598, ..): the page edge is at 600.
+    rig.drag(
+        &mut s.ui,
+        screen((300.0, 140.0)),
+        screen((598.0, 100.0)),
+        NONE,
+    );
+    let b = s.ui.doc.canvas_bounds(pic).expect("bounds");
+    assert!(
+        (b.x1 - 600.0).abs() < 0.01,
+        "the corner went to the page edge: {}",
+        b.x1
+    );
+}
+
+/// Alt skips the snapping of a handle, as for a move.
+#[test]
+fn alt_skips_snapping_when_scaling() {
+    let mut s = scene();
+    let pic = with_picture(&mut s);
+    s.ui.select_only(pic);
+    let mut rig = Rig::new(&mut s.ui);
+    let alt = egui::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    rig.drag(&mut s.ui, screen((220.0, 90.0)), screen((297.0, 90.0)), alt);
+    let b = s.ui.doc.canvas_bounds(pic).expect("bounds");
+    assert!((b.x1 - 300.0).abs() > 0.5, "not snapped: {}", b.x1);
+}

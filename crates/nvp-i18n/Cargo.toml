@@ -1,0 +1,18 @@
+[package]
+name = "nvp-i18n"
+description = "Interface localisation: Fluent messages, language choice, number and date formats, text direction."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Mozilla's Fluent message format (Apache-2.0): messages with variables and plurals.
+fluent-bundle = "0.16"
+unic-langid = "0.9"
+# The message syntax tree (to list the ids of a file).
+fluent-syntax = "0.12"
+
+[lints]
+workspace = true

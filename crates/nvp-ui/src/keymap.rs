@@ -175,6 +175,7 @@ pub enum Action {
     ToggleSnapping,
     TogglePanels,
     ViewMask,
+    InvertMask,
     ExportEverything,
     Print,
     QuickMask,
@@ -185,11 +186,156 @@ pub enum Action {
     FreeTransform,
     TransformAgain,
     SelectAndMask,
+    /// Timeline keys: only in the Effects persona, where they come before the tool keys.
+    Anim(AnimKey),
     Tool(Tool),
 }
 
+/// A property group the timeline keys show or key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AnimProp {
+    Anchor,
+    Position,
+    Scale,
+    Rotation,
+    Opacity,
+}
+
+impl AnimProp {
+    pub const ALL: [AnimProp; 5] = [
+        AnimProp::Anchor,
+        AnimProp::Position,
+        AnimProp::Scale,
+        AnimProp::Rotation,
+        AnimProp::Opacity,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AnimProp::Anchor => "Anchor Point",
+            AnimProp::Position => "Position",
+            AnimProp::Scale => "Scale",
+            AnimProp::Rotation => "Rotation",
+            AnimProp::Opacity => "Opacity",
+        }
+    }
+
+    pub fn key(self) -> Key {
+        match self {
+            AnimProp::Anchor => Key::A,
+            AnimProp::Position => Key::P,
+            AnimProp::Scale => Key::S,
+            AnimProp::Rotation => Key::R,
+            AnimProp::Opacity => Key::T,
+        }
+    }
+}
+
+/// What a timeline key does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AnimKey {
+    PlayPause,
+    /// Shows only this property in the open layer rows.
+    Show(AnimProp),
+    /// Adds this property to the ones shown.
+    AddShow(AnimProp),
+    /// Adds or removes a key of this property at the playhead.
+    KeyAt(AnimProp),
+    ShowAnimated,
+    ShowAll,
+    PrevKey,
+    NextKey,
+    EasyEase,
+    Start,
+    End,
+    PrevFrame,
+    NextFrame,
+    AddMarker,
+    PrevMarker,
+    NextMarker,
+    NewBlankCel,
+    DuplicateCel,
+    OnionSkin,
+}
+
+impl AnimKey {
+    pub fn all() -> Vec<AnimKey> {
+        let mut v = vec![AnimKey::PlayPause];
+        v.extend(AnimProp::ALL.iter().map(|p| AnimKey::Show(*p)));
+        v.extend(AnimProp::ALL.iter().map(|p| AnimKey::AddShow(*p)));
+        v.extend(AnimProp::ALL.iter().map(|p| AnimKey::KeyAt(*p)));
+        v.extend([
+            AnimKey::ShowAnimated,
+            AnimKey::ShowAll,
+            AnimKey::PrevKey,
+            AnimKey::NextKey,
+            AnimKey::EasyEase,
+            AnimKey::Start,
+            AnimKey::End,
+            AnimKey::PrevFrame,
+            AnimKey::NextFrame,
+            AnimKey::AddMarker,
+            AnimKey::PrevMarker,
+            AnimKey::NextMarker,
+            AnimKey::NewBlankCel,
+            AnimKey::DuplicateCel,
+            AnimKey::OnionSkin,
+        ]);
+        v
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            AnimKey::PlayPause => "Play or Pause".into(),
+            AnimKey::Show(p) => format!("Show Only {}", p.label()),
+            AnimKey::AddShow(p) => format!("Also Show {}", p.label()),
+            AnimKey::KeyAt(p) => format!("Key {} at the Playhead", p.label()),
+            AnimKey::ShowAnimated => "Show Animated Properties".into(),
+            AnimKey::ShowAll => "Show Every Property".into(),
+            AnimKey::PrevKey => "Previous Key".into(),
+            AnimKey::NextKey => "Next Key".into(),
+            AnimKey::EasyEase => "Easy Ease the Selected Keys".into(),
+            AnimKey::Start => "Go to the Work Area Start".into(),
+            AnimKey::End => "Go to the Work Area End".into(),
+            AnimKey::PrevFrame => "Previous Frame".into(),
+            AnimKey::NextFrame => "Next Frame".into(),
+            AnimKey::AddMarker => "Add a Marker at the Playhead".into(),
+            AnimKey::PrevMarker => "Previous Marker".into(),
+            AnimKey::NextMarker => "Next Marker".into(),
+            AnimKey::NewBlankCel => "New Blank Cel at the Playhead".into(),
+            AnimKey::DuplicateCel => "Duplicate the Cel at the Playhead".into(),
+            AnimKey::OnionSkin => "Onion Skin On or Off".into(),
+        }
+    }
+
+    pub fn default_shortcut(self) -> Shortcut {
+        use Key::*;
+        match self {
+            AnimKey::PlayPause => Shortcut::key(Space),
+            AnimKey::Show(p) => Shortcut::key(p.key()),
+            AnimKey::AddShow(p) => Shortcut::new(false, true, false, p.key()),
+            AnimKey::KeyAt(p) => Shortcut::new(false, true, true, p.key()),
+            AnimKey::ShowAnimated => Shortcut::key(U),
+            AnimKey::ShowAll => Shortcut::key(O),
+            AnimKey::PrevKey => Shortcut::key(J),
+            AnimKey::NextKey => Shortcut::key(K),
+            AnimKey::EasyEase => Shortcut::key(F9),
+            AnimKey::Start => Shortcut::key(Home),
+            AnimKey::End => Shortcut::key(End),
+            AnimKey::PrevFrame => Shortcut::key(Comma),
+            AnimKey::NextFrame => Shortcut::key(Period),
+            AnimKey::AddMarker => Shortcut::key(M),
+            AnimKey::PrevMarker => Shortcut::new(false, true, false, J),
+            AnimKey::NextMarker => Shortcut::new(false, true, false, K),
+            AnimKey::NewBlankCel => Shortcut::key(F7),
+            AnimKey::DuplicateCel => Shortcut::key(F6),
+            AnimKey::OnionSkin => Shortcut::new(false, false, true, O),
+        }
+    }
+}
+
 /// The non-tool actions, in the order the editor lists them.
-const PLAIN: [Action; 39] = [
+const PLAIN: [Action; 40] = [
     Action::New,
     Action::Open,
     Action::Save,
@@ -225,6 +371,7 @@ const PLAIN: [Action; 39] = [
     Action::SelectAndMask,
     Action::MergeDown,
     Action::StampVisible,
+    Action::InvertMask,
     Action::FreeTransform,
     Action::TransformAgain,
     Action::CommandPalette,
@@ -237,14 +384,29 @@ impl Action {
         PLAIN
             .iter()
             .copied()
+            .chain(AnimKey::all().into_iter().map(Action::Anim))
             .chain(Tool::ALL.iter().map(|t| Action::Tool(*t)))
             .collect()
+    }
+
+    /// Timeline keys and tool keys never run in the same persona, so they may share a key.
+    pub fn may_share(self, other: Action) -> bool {
+        matches!(
+            (self, other),
+            (Action::Anim(_), Action::Tool(_)) | (Action::Tool(_), Action::Anim(_))
+        )
+    }
+
+    /// Which keys may be bound twice (see `may_share`): 1 for timeline keys, 0 for the rest.
+    fn scope(self) -> u8 {
+        u8::from(matches!(self, Action::Anim(_)))
     }
 
     /// The name in the shortcuts file.
     pub fn id(self) -> String {
         match self {
             Action::Tool(t) => format!("tool:{t:?}"),
+            Action::Anim(k) => format!("anim:{k:?}"),
             other => format!("{other:?}"),
         }
     }
@@ -284,6 +446,7 @@ impl Action {
             Action::ToggleSnapping => "Snapping On or Off".into(),
             Action::TogglePanels => "Show or Hide All Panels".into(),
             Action::ViewMask => "View Layer Mask".into(),
+            Action::InvertMask => "Invert Layer Mask".into(),
             Action::ExportEverything => "Export Everything".into(),
             Action::Print => "Print".into(),
             Action::QuickMask => "Quick Mask Mode".into(),
@@ -294,6 +457,7 @@ impl Action {
             Action::FreeTransform => "Free Transform".into(),
             Action::TransformAgain => "Transform Again".into(),
             Action::SelectAndMask => "Select and Mask".into(),
+            Action::Anim(k) => k.label(),
             Action::Tool(t) => format!("{} tool", t.label()),
         }
     }
@@ -321,11 +485,13 @@ impl Action {
             | Action::Ungroup
             | Action::MergeDown
             | Action::StampVisible
+            | Action::InvertMask
             | Action::FreeTransform
             | Action::TransformAgain => "Layers",
             Action::QuickMask | Action::SelectAndMask => "Edit",
             Action::CommandPalette | Action::Help => "Help",
             Action::Tool(_) => "Tools",
+            Action::Anim(_) => "Timeline (Effects persona)",
             _ => "View",
         }
     }
@@ -370,6 +536,7 @@ impl Action {
             Action::ToggleSnapping => Shortcut::ctrl_shift(Semicolon),
             Action::TogglePanels => Shortcut::key(Tab),
             Action::ViewMask => Shortcut::key(Backslash),
+            Action::InvertMask => Shortcut::ctrl(I),
             Action::QuickMask => Shortcut::key(Q),
             Action::MergeDown => Shortcut::ctrl(E),
             Action::StampVisible => Shortcut::new(true, true, true, E),
@@ -378,6 +545,7 @@ impl Action {
             Action::FreeTransform => Shortcut::ctrl(T),
             Action::TransformAgain => Shortcut::ctrl_shift(T),
             Action::SelectAndMask => Shortcut::new(true, false, true, R),
+            Action::Anim(k) => k.default_shortcut(),
             Action::Tool(t) => Shortcut::key(match t {
                 Tool::Move => V,
                 Tool::Crop => C,
@@ -441,7 +609,7 @@ impl Keymap {
         let mut taken_from = None;
         if let Some(sc) = s {
             for (other, slot) in &mut self.map {
-                if *other != a && *slot == Some(sc) {
+                if *other != a && *slot == Some(sc) && !a.may_share(*other) {
                     *slot = None;
                     taken_from = Some(*other);
                 }
@@ -523,7 +691,7 @@ impl Keymap {
         let mut claimed = std::collections::HashSet::new();
         for (a, s) in changes {
             match s {
-                Some(sc) if !claimed.insert(sc) => {}
+                Some(sc) if !claimed.insert((a.scope(), sc)) => {}
                 Some(sc) => {
                     k.set(a, Some(sc));
                 }
@@ -575,10 +743,50 @@ mod tests {
         let k = Keymap::default();
         let mut seen = std::collections::HashMap::new();
         for (a, s) in k.bindings() {
-            if let Some(other) = seen.insert(s, a) {
+            // Timeline keys and tool keys are apart: they are checked each on their own.
+            if let Some(other) = seen.insert((a.scope(), s), a) {
                 panic!("{a:?} and {other:?} both use {}", s.label());
             }
         }
+    }
+
+    #[test]
+    fn timeline_keys_share_letters_only_with_tool_keys_and_come_first() {
+        let k = Keymap::default();
+        let binds = k.bindings();
+        for (a, s) in &binds {
+            if let Action::Anim(_) = a {
+                for (b, t) in &binds {
+                    if a != b && s == t {
+                        assert!(a.may_share(*b), "{a:?} and {b:?} share {}", s.label());
+                    }
+                }
+            }
+        }
+        // Same key, same modifiers: the timeline key is tried before the tool key.
+        let at = |x: Action| binds.iter().position(|(a, _)| *a == x).unwrap();
+        assert!(at(Action::Anim(AnimKey::Show(AnimProp::Position))) < at(Action::Tool(Tool::Pen)));
+        assert!(
+            at(Action::Anim(AnimKey::KeyAt(AnimProp::Position)))
+                < at(Action::Anim(AnimKey::AddShow(AnimProp::Position)))
+        );
+        // Rebinding a timeline key to a tool's letter leaves the tool its key, but another
+        // timeline key loses it.
+        let mut k = Keymap::default();
+        let lost = k.set(
+            Action::Anim(AnimKey::PlayPause),
+            Some(Shortcut::key(Key::B)),
+        );
+        assert_eq!(lost, None);
+        assert_eq!(
+            k.get(Action::Tool(Tool::Brush)),
+            Some(Shortcut::key(Key::B))
+        );
+        let lost = k.set(Action::Anim(AnimKey::NextKey), Some(Shortcut::key(Key::B)));
+        assert_eq!(lost, Some(Action::Anim(AnimKey::PlayPause)));
+        // And it is written and read back.
+        let back = Keymap::parse(&k.to_text());
+        assert_eq!(back, k);
     }
 
     #[test]

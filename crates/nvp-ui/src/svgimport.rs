@@ -38,6 +38,101 @@ impl Place {
     }
 }
 
+impl Place {
+    /// The placement as the key a shape drawn ahead was drawn for (`SvgDrawn::place`).
+    fn key(self) -> [f32; 3] {
+        [self.k, self.dx, self.dy]
+    }
+
+    /// Where a drawing of `size` read at scale `k` goes on a canvas of `canvas` pixels:
+    /// scaled by `k` and centred (File > Place, drops, pasted files).
+    pub(crate) fn centred(size: (u32, u32), k: f32, canvas: (u32, u32)) -> Place {
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        Place {
+            dx: (canvas.0 as f32 - w * k) / 2.0,
+            dy: (canvas.1 as f32 - h * k) / 2.0,
+            k,
+        }
+    }
+}
+
+/// The window of shape space a new shape layer's picture is drawn in on a canvas of `canvas`
+/// pixels (the canvas and a margin; as `Ui::api_new_shape` draws it).
+fn shape_clip(canvas: (u32, u32)) -> (i32, i32, i32, i32) {
+    let m = crate::vectorui::CLIP_MARGIN;
+    (-m, -m, canvas.0 as i32 + m, canvas.1 as i32 + m)
+}
+
+/// Draws the pictures of the shapes of `found` for `place` on a canvas of `canvas` pixels ahead
+/// of [`Ui::build_svg`], so building only adds the layers. Needs nothing of the program, so it
+/// runs on the worker that read the file (`app::load_for_place`), on several threads. The same
+/// drawing the builder would make: [`Ui::build_svg`] uses a picture only while the placement
+/// and the canvas are the ones it was drawn for. Left out: letter outlines of texts (only used
+/// when a font is missing) and the copies of a symbol use that will become an instance.
+pub(crate) fn predraw_svg(found: &mut SvgShapes, place: Place, canvas: (u32, u32)) {
+    let clip = shape_clip(canvas);
+    let mut jobs: Vec<(&mut nvp_io::svg_shapes::SvgShape, Place)> = Vec::new();
+    let sizes: Vec<(f32, f32)> = found.symbols.iter().map(|d| d.size).collect();
+    collect_shapes(&mut found.items, place, canvas, &sizes, &mut jobs);
+    for def in &mut found.symbols {
+        collect_shapes(&mut def.items, Place::HERE, canvas, &sizes, &mut jobs);
+    }
+    let drawn = nvp_raster::par::par_collect(jobs.len(), |i| {
+        let (shape, at) = &jobs[i];
+        Ui::render_shape(&shape.data.transformed(at.transform()), Some(clip)).ok()
+    });
+    for ((shape, at), d) in jobs.into_iter().zip(drawn) {
+        shape.drawn = d.map(|(data, pixels)| {
+            Box::new(nvp_io::svg_shapes::SvgDrawn {
+                place: at.key(),
+                clip,
+                data,
+                pixels,
+            })
+        });
+    }
+}
+
+/// The shapes `Ui::build_items` would draw for `items`, with their placement.
+fn collect_shapes<'a>(
+    items: &'a mut [SvgItem],
+    place: Place,
+    canvas: (u32, u32),
+    symbol_sizes: &[(f32, f32)],
+    out: &mut Vec<(&'a mut nvp_io::svg_shapes::SvgShape, Place)>,
+) {
+    for item in items {
+        match item {
+            SvgItem::Shape(s) => out.push((s, place)),
+            SvgItem::Group(g) => collect_shapes(&mut g.children, place, canvas, symbol_sizes, out),
+            SvgItem::Instance(i) => {
+                // The copies are only built when no symbol can be made (`Ui::svg_symbol`).
+                let fits = symbol_sizes.get(i.symbol).is_some_and(|&(w, h)| {
+                    w <= canvas.0 as f32 + SHAPE_MARGIN && h <= canvas.1 as f32 + SHAPE_MARGIN
+                });
+                let at = instance_transform(i.to_page).then(place.transform());
+                let usable = at.params().iter().all(|v| v.is_finite()) && at.inverse().is_some();
+                if !(fits && usable) {
+                    collect_shapes(&mut i.copies, place, canvas, symbol_sizes, out);
+                }
+            }
+            SvgItem::Picture(_) | SvgItem::Fill { .. } | SvgItem::Text(_) => {}
+        }
+    }
+}
+
+/// The transform of a symbol use from its `to_page` numbers.
+fn instance_transform(m: [f32; 6]) -> Transform {
+    Transform {
+        a: m[0],
+        b: m[1],
+        c: m[2],
+        d: m[3],
+        tx: m[4],
+        ty: m[5],
+    }
+}
+
 /// The result of building: the commands (already applied), what was made and what to tell.
 #[derive(Default)]
 pub(crate) struct Built {
@@ -94,6 +189,22 @@ impl Ui {
         }
     }
 
+    /// A new shape layer from a shape drawn ahead ([`predraw_svg`]): applied, not recorded,
+    /// exactly as `Ui::api_new_shape` makes it from the shape.
+    fn add_drawn_shape(
+        &mut self,
+        name: &str,
+        parent: Option<LayerId>,
+        data: nvp_core::VectorData,
+        pixels: nvp_core::TiledImage,
+    ) -> Result<(nvp_core::AddVectorLayer, LayerId), String> {
+        let t = Transform::translate(data.origin.0 as f32, data.origin.1 as f32);
+        let mut cmd = nvp_core::AddVectorLayer::new(name, parent, data, pixels, t);
+        cmd.apply(&mut self.doc).map_err(|e| e.to_string())?;
+        let id = cmd.id().ok_or("the layer was not made")?;
+        Ok((cmd, id))
+    }
+
     fn svg_run<C: Command + 'static>(&mut self, mut c: C) -> Result<C, String> {
         c.apply(&mut self.doc).map_err(|e| e.to_string())?;
         Ok(c)
@@ -110,8 +221,21 @@ impl Ui {
         for item in items {
             match item {
                 SvgItem::Shape(s) => {
-                    let data = s.data.transformed(place.transform());
-                    match self.api_new_shape(&s.name, parent, data) {
+                    let shaped = match s.drawn {
+                        // Drawn ahead on the worker for this placement and canvas.
+                        Some(d)
+                            if d.place == place.key()
+                                && d.clip == shape_clip(self.doc.canvas_size()) =>
+                        {
+                            self.add_drawn_shape(&s.name, parent, d.data, d.pixels)
+                        }
+                        _ => self.api_new_shape(
+                            &s.name,
+                            parent,
+                            s.data.transformed(place.transform()),
+                        ),
+                    };
+                    match shaped {
                         Ok((cmd, id)) => {
                             built.done.push(Box::new(cmd));
                             made.push(id);
@@ -136,7 +260,19 @@ impl Ui {
                         return Err("a picture layer was not made".into());
                     };
                     built.done.push(Box::new(cmd));
-                    let at = Transform::translate(p.x as f32, p.y as f32).then(place.transform());
+                    let at = match p.to_page {
+                        // A picture at its own resolution (PDF import): placed by its matrix.
+                        Some(c) => Transform {
+                            a: c[0],
+                            b: c[1],
+                            c: c[2],
+                            d: c[3],
+                            tx: c[4],
+                            ty: c[5],
+                        },
+                        None => Transform::translate(p.x as f32, p.y as f32),
+                    }
+                    .then(place.transform());
                     let t = self.svg_run(SetTransform::new(id, at))?;
                     built.done.push(Box::new(t));
                     made.push(id);
@@ -216,15 +352,7 @@ impl Ui {
         built: &mut Built,
         made: &mut Vec<LayerId>,
     ) -> Result<(), String> {
-        let at = Transform {
-            a: inst.to_page[0],
-            b: inst.to_page[1],
-            c: inst.to_page[2],
-            d: inst.to_page[3],
-            tx: inst.to_page[4],
-            ty: inst.to_page[5],
-        }
-        .then(place.transform());
+        let at = instance_transform(inst.to_page).then(place.transform());
         let usable = at.params().iter().all(|v| v.is_finite()) && at.inverse().is_some();
         let symbol = if usable {
             self.svg_symbol(inst.symbol, built)?
@@ -570,8 +698,24 @@ fn installed_family(lib: &nvp_text::FontLibrary, wanted: &[String]) -> Option<St
         if let Some(f) = lib.families().iter().find(|f| f.eq_ignore_ascii_case(w)) {
             return Some(f.clone());
         }
+        // Names written without spaces or with other separators (a PDF's `DejaVuSans` for
+        // the family "DejaVu Sans").
+        let key = family_key(w);
+        if !key.is_empty()
+            && let Some(f) = lib.families().iter().find(|f| family_key(f) == key)
+        {
+            return Some(f.clone());
+        }
     }
     None
+}
+
+/// A family name with letter case, spaces, hyphens and underscores taken out.
+fn family_key(name: &str) -> String {
+    name.chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '_'))
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// The text, its picture and the layer transform for one chunk of an SVG text, or why it cannot

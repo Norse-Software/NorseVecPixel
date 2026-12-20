@@ -15,6 +15,19 @@ use serde_json::{Value, json};
 use super::{ApiError, Group, Out, Spec, find, input_schema, registry, similar, value};
 use crate::app::Ui;
 
+/// Commands a script or a plugin may not call: they steer the undo history, transactions,
+/// scripts and plugins themselves (which would let a script start itself again).
+pub const SCRIPT_REFUSED: &[&str] = &[
+    "tx_begin",
+    "tx_commit",
+    "tx_abort",
+    "history_undo",
+    "history_redo",
+    "script_run",
+    "plugin_run",
+    "render_screenshot",
+];
+
 /// A transaction left open this long is undone.
 const TX_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest a call waits for the program.
@@ -298,6 +311,11 @@ impl Ui {
     /// the last frame. Called once per frame.
     pub fn api_poll(&mut self, ctx: &egui::Context) {
         self.api_sync_server(ctx);
+        if self.scripts.holds_tx() {
+            // A script run from the window holds the transaction and runs a slice per frame;
+            // agents wait until it ends (their calls stay queued).
+            return;
+        }
         if self.api.gone.swap(false, Ordering::Relaxed) && self.api.tx.is_some() {
             self.api_abort_tx("the agent went away");
         }
@@ -474,6 +492,51 @@ impl Ui {
     /// Runs one command by name with arguments from outside: permission, arguments and an open
     /// document are checked, a panic in a handler becomes an error.
     pub fn api_dispatch(&mut self, name: &str, args: Value) -> Result<Out, ApiError> {
+        let spec = Self::api_spec(name)?;
+        self.api_check_permission(spec)?;
+        self.api_dispatch_spec(spec, args)
+    }
+
+    /// Runs a command for a script or a plugin (not for an agent): the caller's own groups
+    /// decide, not the agent settings; commands that steer transactions, undo, scripts and
+    /// plugins themselves are refused; a background job is waited for. `who` names the caller
+    /// in errors ("script", "plugin").
+    pub(crate) fn api_dispatch_as(
+        &mut self,
+        name: &str,
+        args: Value,
+        groups: u32,
+        who: &str,
+    ) -> Result<Out, ApiError> {
+        let spec = Self::api_spec(name)?;
+        if SCRIPT_REFUSED.contains(&spec.name) {
+            return Err(ApiError::new(format!(
+                "{} cannot be used by a {who}",
+                spec.name
+            )));
+        }
+        if (groups | Group::Read.bit()) & spec.group.bit() == 0 {
+            return Err(ApiError::new(format!(
+                "{} is in the group \"{}\" ({}), which this {who} was not allowed",
+                spec.name,
+                spec.group.key(),
+                spec.group.label()
+            )));
+        }
+        let mut out = self.api_dispatch_spec(spec, args)?;
+        if out.screenshot.is_some() {
+            return Err(ApiError::new(format!(
+                "a picture of the window cannot be taken by a {who}; use render_document"
+            )));
+        }
+        if let Some(rx) = out.later.take() {
+            let watch = out.watch.take();
+            out = self.api_wait_job(spec.name, &rx, watch.as_deref(), job_timeout())?;
+        }
+        Ok(out)
+    }
+
+    fn api_spec(name: &str) -> Result<&'static Spec, ApiError> {
         let Some(spec) = find(name) else {
             let near = similar(name);
             return Err(ApiError::new(if near.is_empty() {
@@ -485,7 +548,11 @@ impl Ui {
                 )
             }));
         };
-        self.api_check_permission(spec)?;
+        Ok(spec)
+    }
+
+    fn api_dispatch_spec(&mut self, spec: &'static Spec, args: Value) -> Result<Out, ApiError> {
+        let name = spec.name;
         if self.api.headless
             && let Some(why) = super::windowless::refusal(spec.name)
         {
@@ -512,11 +579,19 @@ impl Ui {
             }
         }
         self.api.current = spec.name;
+        // Renders and exports of the command show text, tables and frames drawn larger sharp.
+        self.ensure_sharp_painter();
         // Each brush tool keeps its own brush: the chosen tool holds the live one before and
         // after the command (tool_set, persona_set).
         self.sync_tool_brush();
+        // Edits of animated properties become keys at the playhead (see `animui::router`): the
+        // document is posed before the command and judged after it.
+        self.anim_settle_edits();
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| (spec.handler)(self, &args)));
         self.sync_tool_brush();
+        if self.api.tx.is_none() {
+            self.anim_settle_edits();
+        }
         let mut out = match outcome {
             Ok(r) => r?,
             Err(_) => {
@@ -790,6 +865,22 @@ impl Ui {
             )));
         }
         Ok(n)
+    }
+
+    /// Closes off what the open transaction did so far as one undo step of the document it was
+    /// done to, and keeps the transaction open (empty). Called just before the open document
+    /// changes (a new tab, another tab, a document replaced), so a later abort never reverts
+    /// commands on a document they do not belong to.
+    pub(crate) fn api_split_tx(&mut self) {
+        let Some(tx) = &mut self.api.tx else {
+            return;
+        };
+        if tx.cmds.is_empty() {
+            return;
+        }
+        let cmds = std::mem::take(&mut tx.cmds);
+        let label = format!("Agent: {}", tx.label);
+        self.history.record(Box::new(Batch::applied(label, cmds)));
     }
 
     /// Undoes everything the open transaction did.

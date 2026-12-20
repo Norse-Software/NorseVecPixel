@@ -201,7 +201,7 @@ pub static SPECS: &[Spec] = &[
         name: "export_setup_get",
         group: Group::Read,
         summary: "Read the export presets, slices and what is exported by default.",
-        help: "Presets and slices are exported by the Export persona; file_export writes one \
+        help: "Presets and slices are exported by the Export panel (export_run); file_export writes one \
                file directly.",
         params: &[],
         needs_doc: true,

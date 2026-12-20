@@ -34,7 +34,19 @@ pub enum WarpKind {
         rows: u32,
         points: Vec<[f32; 2]>,
     },
+    /// A triangle mesh: where the points `rest` (the layer's own pixel grid) go (`posed`), the
+    /// picture inside each triangle following affinely. Written by a puppet (`rig.rs`), never
+    /// edited directly; drawn in list order, a later triangle covering an earlier one.
+    Triangles {
+        rest: std::sync::Arc<Vec<[f32; 2]>>,
+        posed: Vec<[f32; 2]>,
+        tris: std::sync::Arc<Vec<[u32; 3]>>,
+    },
 }
+
+/// Most points and triangles of a triangle warp.
+pub const MAX_TRIANGLE_POINTS: usize = 60_000;
+pub const MAX_TRIANGLES: usize = 60_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Warp {
@@ -109,11 +121,17 @@ impl Warp {
         }
     }
 
+    /// Whether the warp is a triangle mesh written by a puppet.
+    pub fn is_triangles(&self) -> bool {
+        matches!(self.kind, WarpKind::Triangles { .. })
+    }
+
     /// Whether the warp leaves the picture as it is.
     pub fn is_identity(&self) -> bool {
         let same = match &self.kind {
             WarpKind::Perspective { .. } => Self::perspective(self.src),
             WarpKind::Mesh { cols, rows, .. } => Self::mesh(self.src, *cols, *rows),
+            WarpKind::Triangles { rest, posed, .. } => return rest.as_slice() == posed.as_slice(),
         };
         same.kind == self.kind
     }
@@ -147,6 +165,20 @@ impl Warp {
                 }
                 points.iter_mut().for_each(fix);
             }
+            WarpKind::Triangles { rest, posed, tris } => {
+                if rest.len() > MAX_TRIANGLE_POINTS
+                    || tris.len() > MAX_TRIANGLES
+                    || posed.len() != rest.len()
+                    || rest
+                        .iter()
+                        .flatten()
+                        .any(|v| !v.is_finite() || v.abs() > LIMIT)
+                    || tris.iter().flatten().any(|&i| i as usize >= rest.len())
+                {
+                    return false;
+                }
+                posed.iter_mut().for_each(fix);
+            }
         }
         self.is_valid()
     }
@@ -154,7 +186,7 @@ impl Warp {
     /// A perspective warp needs a convex quadrilateral of some size; a mesh is always fine.
     pub fn is_valid(&self) -> bool {
         match &self.kind {
-            WarpKind::Mesh { .. } => true,
+            WarpKind::Mesh { .. } | WarpKind::Triangles { .. } => true,
             WarpKind::Perspective { corners } => {
                 let mut sign = 0.0f32;
                 for i in 0..4 {
@@ -179,6 +211,8 @@ impl Warp {
         match &self.kind {
             WarpKind::Perspective { corners } => corners.to_vec(),
             WarpKind::Mesh { points, .. } => points.clone(),
+            // A puppet's mesh is moved by its pins, not point by point.
+            WarpKind::Triangles { .. } => Vec::new(),
         }
     }
 
@@ -187,6 +221,7 @@ impl Warp {
         let slot = match &mut self.kind {
             WarpKind::Perspective { corners } => corners.get_mut(i),
             WarpKind::Mesh { points, .. } => points.get_mut(i),
+            WarpKind::Triangles { .. } => None,
         };
         if let Some(s) = slot {
             *s = to;
@@ -214,6 +249,7 @@ impl Warp {
                 }
                 v
             }
+            WarpKind::Triangles { posed, .. } => posed.clone(),
         };
         let [sx, sy, sw, sh] = self.src;
         let pad = (sw.max(sh)).saturating_mul(2);
@@ -232,11 +268,14 @@ impl Warp {
         if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
             return None;
         }
-        let x0 = (x0.floor() as i32 - 1).max(wx0);
-        let y0 = (y0.floor() as i32 - 1).max(wy0);
-        let x1 = (x1.ceil() as i32 + 1).min(wx1);
-        let y1 = (y1.ceil() as i32 + 1).min(wy1);
-        let (w, h) = ((x1 - x0).min(MAX_WARP_SIDE), (y1 - y0).min(MAX_WARP_SIDE));
+        let x0 = (x0.floor() as i32).saturating_sub(1).max(wx0);
+        let y0 = (y0.floor() as i32).saturating_sub(1).max(wy0);
+        let x1 = (x1.ceil() as i32).saturating_add(1).min(wx1);
+        let y1 = (y1.ceil() as i32).saturating_add(1).min(wy1);
+        let (w, h) = (
+            x1.saturating_sub(x0).min(MAX_WARP_SIDE),
+            y1.saturating_sub(y0).min(MAX_WARP_SIDE),
+        );
         (w >= 1 && h >= 1).then_some([x0, y0, w, h])
     }
 
@@ -260,6 +299,14 @@ impl Warp {
                     p[0].to_bits().hash(&mut h);
                     p[1].to_bits().hash(&mut h);
                 }
+            }
+            WarpKind::Triangles { rest, posed, tris } => {
+                2u8.hash(&mut h);
+                for p in rest.iter().chain(posed) {
+                    p[0].to_bits().hash(&mut h);
+                    p[1].to_bits().hash(&mut h);
+                }
+                tris.hash(&mut h);
             }
         }
         h.finish()

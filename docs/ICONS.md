@@ -42,6 +42,20 @@ Every icon in the interface is own work of Norse Software, under the program's M
 2. Add a line to the `icons!` list in `icons.rs`.
 3. Render the new files (`rsvg-convert`) and look at them at 16, 20, 24 and 30 px.
 
+## File dialog folders ("Aurora")
+
+- **Files:** `assets/icons/own/folder-aurora.svg` (the full folder), `folder-aurora-small.svg`
+  (24 physical pixels and below: the thin lower line is left out) and `folder-plain.svg` (the
+  high-contrast look: flat, no light). Own drawings on a 48 grid, drawn by hand (no generator).
+- **Colours:** the files are written in Frost's dark colours (`#4cc26b` and `#3fb6c8` for the
+  two ends of the front's diagonal gradient, `#2c7f8c` for the back). `crates/nvp-ui/src/aurora.rs`
+  replaces exactly these three with the colours of the look in use (`folder_ink`: dark looks run
+  from `accent_2` into the `aurora` token, light looks from a clear tint of the accent into it,
+  high contrast uses the accent), so keep the three placeholders exactly once each (a test checks
+  it) when editing the drawings. Every look and size gets its own picture, cached by egui.
+- The same module draws the gradient ring round the chosen tile (a mesh: egui has no gradient
+  strokes).
+
 ## Program icon and wordmark
 
 - **Program icon**: `assets/icons/own/app.svg` (copy: `docs/branding/app-icon.svg`).

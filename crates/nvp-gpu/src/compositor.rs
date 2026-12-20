@@ -6,7 +6,8 @@
 //! tiles are uploaded by comparing tile versions.
 //!
 //! Layers are blended one by one into a linear RGBA16F work texture, ping-ponging between
-//! two textures. Groups are isolated: their children are composited into their own pair of
+//! two textures; a small pixel layer is drawn in place over its own rectangle only, and one
+//! that cannot reach the target is left out (`BoundedPasses`). Groups are isolated: their children are composited into their own pair of
 //! textures first, then blended as one layer. The finished canvas is copied into a display
 //! texture with a full mip chain, which the presenter samples when zoomed out.
 
@@ -15,7 +16,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::BufferInit;
 
+mod frames;
 mod interaction;
+pub use frames::{FramePipes, FrameReader, frame_texture};
 pub use interaction::{AdaptiveRes, INTERACTION_FRAME_BUDGET_MS, InteractionReport};
 use nvp_core::{Adjustment, Document, Filter, LayerId, LayerKind, TILE_SIZE, Transform};
 
@@ -28,7 +31,7 @@ const IDLE_WORK_BYTES: u64 = 192 << 20;
 /// Work textures always kept between two composes, whatever their size.
 const KEEP_WORK_TEXTURES: usize = 2;
 
-const WORK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const WORK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const LAYER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// 16-bit layers are held as half floats (the work textures are half floats too).
 const DEEP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -67,6 +70,11 @@ struct Params {
     /// Blend ranges (see `nvp_core::BlendIf`): the layer's own, then what is below it.
     bi_this: [f32; 4],
     bi_under: [f32; 4],
+    /// Texels of the mask texture per layer pixel (1, or 1/2^n for a reduced copy).
+    mask_k: f32,
+    pad_c: f32,
+    pad_d: f32,
+    pad_e: f32,
 }
 
 /// No blend ranges: everything shows.
@@ -153,7 +161,7 @@ const KERNEL_FLOATS: usize = 604;
 
 /// Where a source texture sits on the canvas, and how big it is.
 #[derive(Clone, Copy)]
-struct Placement {
+pub(crate) struct Placement {
     origin: (i32, i32),
     size: (i32, i32),
 }
@@ -204,16 +212,47 @@ impl SparseTex {
     }
 }
 
-/// The tiles of a picture of `size` pixels that can show on a canvas of `canvas` pixels when the
-/// picture is placed by `to_canvas` (inclusive tile ranges `(tx0, ty0, tx1, ty1)`); `None` when
-/// none can. Used for pictures longer than the GPU's texture limit: only these tiles are made
-/// into a texture. A margin of two pixels leaves room for smooth sampling.
-fn visible_tiles(
-    to_canvas: Transform,
-    canvas: Size,
+/// An inclusive range of tiles `(tx0, ty0, tx1, ty1)`.
+type TileRange = (u32, u32, u32, u32);
+
+/// How a picture longer than the GPU's texture limit is put on the GPU for one target: made `f`
+/// times smaller (`f` = 1: its own pixels), and only the tiles of that (reduced) picture in the
+/// range. `None` when no part of it can show.
+///
+/// `f` is the smallest power of two for which the tiles that can reach the target fit one
+/// texture, so a picture shown whole and smaller than its pixels (a big photo placed on a small
+/// canvas) shows completely instead of being cut at the limit. `f` is at most `largest` (a power
+/// of two, at most `TILE_SIZE`).
+fn plan_window(
+    to_target: Transform,
+    target: Size,
     size: Size,
     max_side: u32,
-) -> Option<(u32, u32, u32, u32)> {
+    largest: u32,
+) -> Option<(u32, TileRange)> {
+    let cap = (max_side / TILE_SIZE).max(1);
+    let mut f = 1u32;
+    loop {
+        let reduced = (size.0.div_ceil(f), size.1.div_ceil(f));
+        let to = if f == 1 {
+            to_target
+        } else {
+            Transform::scale_about(f as f32, f as f32, (0.0, 0.0)).then(to_target)
+        };
+        let (a, b, c, d) = tiles_reaching(to, target, reduced)?;
+        if (c - a < cap && d - b < cap) || f >= largest.min(TILE_SIZE) {
+            // At the largest reduction a window that still does not fit is cut at the far edge
+            // (a thin strip of that edge stays empty).
+            return Some((f, (a, b, c.min(a + cap - 1), d.min(b + cap - 1))));
+        }
+        f *= 2;
+    }
+}
+
+/// The tiles of a picture of `size` pixels that can show on a canvas of `canvas` pixels when the
+/// picture is placed by `to_canvas` (inclusive tile ranges `(tx0, ty0, tx1, ty1)`); `None` when
+/// none can. A margin of two pixels leaves room for smooth sampling.
+fn tiles_reaching(to_canvas: Transform, canvas: Size, size: Size) -> Option<TileRange> {
     let inverse = to_canvas.inverse()?;
     let corners = [
         (0.0, 0.0),
@@ -241,16 +280,94 @@ fn visible_tiles(
     }
     let ts = TILE_SIZE as f32;
     let (tx0, ty0) = ((x0 / ts) as u32, (y0 / ts) as u32);
-    let (mut tx1, mut ty1) = (
+    let (tx1, ty1) = (
         ((x1 - 1.0).max(0.0) / ts) as u32,
         ((y1 - 1.0).max(0.0) / ts) as u32,
     );
-    // A canvas within two tiles of the limit can need more tiles than a texture holds: the
-    // tiles at the far edge are left off (a thin strip of that edge stays empty).
-    let cap = (max_side / TILE_SIZE).max(1);
-    tx1 = tx1.min(tx0 + cap - 1);
-    ty1 = ty1.min(ty0 + cap - 1);
     Some((tx0, ty0, tx1, ty1))
+}
+
+/// A reduced copy of a layer mask longer than a texture can be: every `f` x `f` block is one
+/// value (the mean; areas without a tile count as the mask's default). Only the tiles that
+/// changed are worked out again.
+struct ReducedMask {
+    f: u32,
+    size: Size,
+    default: u8,
+    /// Reduced tiles with a version number of their own.
+    tiles: HashMap<(u32, u32), (u64, Vec<u8>)>,
+    /// The version of every source tile as last seen.
+    seen: HashMap<(u32, u32), u64>,
+}
+
+impl ReducedMask {
+    fn new(f: u32, size: Size, default: u8) -> Self {
+        Self {
+            f,
+            size,
+            default,
+            tiles: HashMap::new(),
+            seen: HashMap::new(),
+        }
+    }
+
+    fn update(&mut self, mask: &nvp_core::LayerMask, f: u32) {
+        let size = (mask.width().div_ceil(f), mask.height().div_ceil(f));
+        if self.f != f || self.size != size || self.default != mask.default_value() {
+            *self = Self::new(f, size, mask.default_value());
+        }
+        let mut dirty: HashSet<(u32, u32)> = HashSet::new();
+        for (key, _) in mask.tiles() {
+            let v = mask.tile_version(key).unwrap_or(0);
+            if self.seen.get(&key) != Some(&v) {
+                self.seen.insert(key, v);
+                dirty.insert((key.0 / f, key.1 / f));
+            }
+        }
+        let gone: Vec<_> = self
+            .seen
+            .keys()
+            .filter(|k| mask.tile(**k).is_none())
+            .copied()
+            .collect();
+        for key in gone {
+            self.seen.remove(&key);
+            dirty.insert((key.0 / f, key.1 / f));
+        }
+        let ts = TILE_SIZE as usize;
+        let block = ts / f as usize;
+        let n = f * f;
+        for rk in dirty {
+            let mut out = vec![self.default; ts * ts];
+            let mut any = false;
+            for sy in 0..f {
+                for sx in 0..f {
+                    let Some(data) = mask.tile((rk.0 * f + sx, rk.1 * f + sy)) else {
+                        continue;
+                    };
+                    any = true;
+                    for oy in 0..block {
+                        for ox in 0..block {
+                            let mut sum = 0u32;
+                            for dy in 0..f as usize {
+                                let row = (oy * f as usize + dy) * ts + ox * f as usize;
+                                for v in &data[row..row + f as usize] {
+                                    sum += u32::from(*v);
+                                }
+                            }
+                            let o = (sy as usize * block + oy) * ts + sx as usize * block + ox;
+                            out[o] = ((sum + n / 2) / n) as u8;
+                        }
+                    }
+                }
+            }
+            if any {
+                self.tiles.insert(rk, (next_gen(), out));
+            } else {
+                self.tiles.remove(&rk);
+            }
+        }
+    }
 }
 
 /// A reduced copy of a layer picture that is longer than a texture can be, kept on the processor:
@@ -346,16 +463,6 @@ impl Reduced {
             );
         }
     }
-}
-
-/// The smallest power of two `f` such that a picture of `w` x `h` fits a texture of `max_side`
-/// when made `f` times smaller (at most 256, the size of a tile).
-fn reduction_for(w: u32, h: u32, max_side: u32) -> u32 {
-    let mut f = 1;
-    while f < TILE_SIZE && (w.div_ceil(f) > max_side || h.div_ceil(f) > max_side) {
-        f *= 2;
-    }
-    f
 }
 
 /// What `sync_sparse` needs to know about one tile: key, version, the 8-bit bytes, and what a
@@ -675,6 +782,8 @@ struct MaskUse {
     /// The layer's effective transform when it is more than a whole-pixel move (the mask is
     /// then sampled bilinearly); a whole-pixel move is folded into `placement`.
     general: bool,
+    /// Texels of the mask texture per layer pixel (1, or 1/2^n for a reduced copy).
+    k: f32,
 }
 
 impl MaskUse {
@@ -688,6 +797,7 @@ impl MaskUse {
             },
             view: None,
             general: false,
+            k: 1.0,
         }
     }
 }
@@ -699,12 +809,110 @@ struct Place {
     shift: (i32, i32),
     /// Inverse matrix (canvas -> layer) when the transform is not a whole-pixel move.
     inverse: Option<Transform>,
+    /// A 3D or motion-blurred layer (`nvp_core::space3d`): sampled through these maps instead.
+    space: Option<SpaceUse>,
 }
+
+/// The samples of a 3D or motion-blurred layer in a blend pass: target -> layer homographies
+/// for the shader and the layer -> target maps they undo (for the pass's reach).
+#[derive(Clone, Copy)]
+struct SpaceUse {
+    count: usize,
+    shade: [f32; 3],
+    /// Rows x, y, w of each target -> layer map as the shader wants them (vec4 each).
+    rows: [[f32; 4]; 3 * nvp_core::space3d::MAX_BLUR_SAMPLES],
+    forward: [nvp_core::Homography; nvp_core::space3d::MAX_BLUR_SAMPLES],
+}
+
+impl SpaceUse {
+    /// The samples of `shown` seen through `camera` (canvas -> target; `None` = the canvas).
+    fn of(shown: &nvp_core::space3d::Shown, camera: Option<Transform>) -> Option<SpaceUse> {
+        let mut u = SpaceUse {
+            count: 0,
+            shade: shown.shade,
+            rows: [[0.0; 4]; 3 * nvp_core::space3d::MAX_BLUR_SAMPLES],
+            forward: [nvp_core::Homography::IDENTITY; nvp_core::space3d::MAX_BLUR_SAMPLES],
+        };
+        for m in shown.maps.iter().take(nvp_core::space3d::MAX_BLUR_SAMPLES) {
+            let fwd = match camera {
+                Some(c) => m.then(nvp_core::Homography::from_affine(c)),
+                None => *m,
+            };
+            let Some(inv) = fwd.inverse() else { continue };
+            let k = u.count;
+            let v = inv.to_f32();
+            u.rows[3 * k] = [v[0], v[1], v[2], 0.0];
+            u.rows[3 * k + 1] = [v[3], v[4], v[5], 0.0];
+            u.rows[3 * k + 2] = [v[6], v[7], v[8], 0.0];
+            u.forward[k] = fwd;
+            u.count += 1;
+        }
+        (u.count > 0).then_some(u)
+    }
+
+    /// The uniform the blend shader reads (`Space` in blend.wgsl).
+    fn uniform(&self) -> [[f32; 4]; SPACE_VEC4S] {
+        let mut out = [[0.0f32; 4]; SPACE_VEC4S];
+        out[0] = [
+            self.count as f32,
+            self.shade[0],
+            self.shade[1],
+            self.shade[2],
+        ];
+        out[1..].copy_from_slice(&self.rows);
+        out
+    }
+
+    /// The target pixels the layer's picture (texels at `placement`, `k` per layer pixel) can
+    /// reach through any of the samples: like `layer_reach` for a homography.
+    fn reach(&self, placement: Placement, k: f32, target: Size) -> Reach {
+        let whole = Reach::Rect(0, 0, target.0, target.1);
+        let k = f64::from(k);
+        if target.0 == 0 || target.1 == 0 || placement.size.0 <= 0 || placement.size.1 <= 0 {
+            return Reach::Nothing;
+        }
+        if !(k.is_finite() && k > 0.0) {
+            return whole;
+        }
+        let r = (
+            (f64::from(placement.origin.0) - 0.5) / k,
+            (f64::from(placement.origin.1) - 0.5) / k,
+            (f64::from(placement.origin.0) + f64::from(placement.size.0) + 0.5) / k,
+            (f64::from(placement.origin.1) + f64::from(placement.size.1) + 0.5) / k,
+        );
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for m in &self.forward[..self.count] {
+            let Some(b) = m.bounds_of(r) else {
+                return whole;
+            };
+            x0 = x0.min(b.0);
+            y0 = y0.min(b.1);
+            x1 = x1.max(b.2);
+            y1 = y1.max(b.3);
+        }
+        let lim = 4.0e9;
+        let px = |v: f64| v.clamp(-lim, lim) as i64;
+        let (x0, y0, x1, y1) = (
+            (px((x0 - 0.5).floor()) - 2).max(0),
+            (px((y0 - 0.5).floor()) - 2).max(0),
+            (px((x1 - 0.5).ceil()) + 3).min(i64::from(target.0)),
+            (px((y1 - 0.5).ceil()) + 3).min(i64::from(target.1)),
+        );
+        if x1 <= x0 || y1 <= y0 {
+            return Reach::Nothing;
+        }
+        Reach::Rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32)
+    }
+}
+
+/// vec4s in the blend shader's `Space` uniform: the head and three rows per sample.
+const SPACE_VEC4S: usize = 1 + 3 * nvp_core::space3d::MAX_BLUR_SAMPLES;
 
 impl Place {
     const NONE: Place = Place {
         shift: (0, 0),
         inverse: None,
+        space: None,
     };
 
     fn of(doc: &Document, id: LayerId) -> Place {
@@ -713,17 +921,20 @@ impl Place {
             return Place {
                 shift,
                 inverse: None,
+                space: None,
             };
         }
         match eff.inverse() {
             Some(inv) => Place {
                 shift: (0, 0),
                 inverse: Some(inv),
+                space: None,
             },
             // A collapsed layer shows nothing: sample far away from its texture.
             None => Place {
                 shift: (i32::MAX / 2, 0),
                 inverse: None,
+                space: None,
             },
         }
     }
@@ -895,13 +1106,21 @@ pub struct Compositor {
     mip_layout: wgpu::BindGroupLayout,
     adjust: wgpu::RenderPipeline,
     adjust_layout: wgpu::BindGroupLayout,
-    filter_h: wgpu::RenderPipeline,
-    /// Middle pass of three-pass filters (Cutout).
-    filter_mid: wgpu::RenderPipeline,
-    filter_final: wgpu::RenderPipeline,
+    /// The passes of each filter kind, specialised for that kind (see `FilterPipes`).
+    filter_pipes: FilterPipes,
     filter_layout: wgpu::BindGroupLayout,
+    /// A zero kernel for filters that read none (so a pass needs no buffer of its own for it).
+    zero_kernel: wgpu::Buffer,
+    /// The blend shader's `Space` uniform for ordinary layers (no samples).
+    zero_space: wgpu::Buffer,
     /// Combines the children of live groups.
     stack: crate::stack::StackPipeline,
+    /// Distance field of the sticker outline filter.
+    sticker: crate::sticker::StickerPipeline,
+    /// Instanced draw of the particle emitter.
+    particles: crate::particles::ParticlePipeline,
+    /// Draws the bent meshes of puppets (see `puppet.rs`).
+    puppet: crate::puppet::PuppetPipeline,
     size: (u32, u32),
     layer_textures: HashMap<LayerId, SparseTex>,
     mask_textures: HashMap<LayerId, SparseTex>,
@@ -940,6 +1159,10 @@ pub struct Compositor {
     coarse_used: HashSet<Size>,
     /// Reduced copies of layers longer than a texture (for a canvas shown as a reduced copy).
     reduced: HashMap<LayerId, Reduced>,
+    /// Reduced copies of masks longer than a texture whose visible part does not fit one.
+    reduced_masks: HashMap<LayerId, ReducedMask>,
+    /// Reduced copies of huge layers for the detail render (their own factor).
+    detail_reduced: HashMap<LayerId, Reduced>,
     /// For the detail render of such a canvas: the visible tiles of the huge layers at full
     /// size, and which layers are huge.
     detail_layer_textures: HashMap<LayerId, SparseTex>,
@@ -962,6 +1185,131 @@ pub struct Compositor {
     passes: AtomicUsize,
     /// Tests: stands in for the GPU time of a gesture frame, from its passes and target size.
     cost_probe: Option<interaction::CostProbe>,
+    /// When a pixel layer is drawn only over the part of the target it can reach
+    /// (`BoundedPasses`).
+    bounded_mode: BoundedPasses,
+    /// Pixel layers drawn over a part of the target only, and layers left out because they
+    /// cannot reach the target, since the last `take_bounded_stats`.
+    bounded: AtomicUsize,
+    culled: AtomicUsize,
+}
+
+/// When a pixel layer's blend pass is drawn only over the rectangle of the target its picture
+/// can reach (see `layer_reach`): the part of the backdrop under it is copied aside, the pass
+/// reads that copy and writes into the backdrop texture itself, everything outside stays as it
+/// was. Outside the picture the blend shader returns the backdrop (a transparent source changes
+/// nothing in any blend mode, with or without clipping, mask, blend ranges or edge rule), so
+/// the result is the same as a pass over the whole target; a layer that cannot reach the target
+/// at all is left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundedPasses {
+    /// Every pass covers the whole target, nothing is left out (the old way; for tests).
+    Off,
+    /// Bounded when the rectangle is at most half of the target (else a whole pass is cheaper
+    /// than copy + pass), layers outside the target left out. The default.
+    Auto,
+    /// Every pixel layer bounded, however big its rectangle (for tests).
+    Always,
+}
+
+impl BoundedPasses {
+    /// The default, or what `NVP_BOUNDED_PASSES` (`off`, `auto`, `always`) asks for (a test and
+    /// debugging switch).
+    fn from_env() -> Self {
+        match std::env::var("NVP_BOUNDED_PASSES").as_deref() {
+            Ok("off") => Self::Off,
+            Ok("always") => Self::Always,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// What part of the target a layer's picture can change in a blend pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// None of it.
+    Nothing,
+    /// The rectangle (x, y, width, height) of target pixels, never empty and inside the target.
+    Rect(u32, u32, u32, u32),
+}
+
+/// The target pixels a source picture placed at `placement` (texels; the texture is transparent
+/// outside it) can change, in a target of `target` pixels. `inverse` maps target pixel centres
+/// to layer points (pixel centres at half numbers) when the source is sampled through it
+/// (`transformed`), `k` is texels per layer pixel; otherwise the picture lands texel for pixel at
+/// `placement`. A bilinear lookup reads the texels next to a point, so the picture can reach up
+/// to a texel beyond its edge; one more target pixel is added round a transformed picture for
+/// rounding. A transform that cannot be followed gives the whole target.
+pub(crate) fn layer_reach(
+    placement: Placement,
+    k: f32,
+    inverse: Option<Transform>,
+    transformed: bool,
+    target: Size,
+) -> Reach {
+    let (tw, th) = (i64::from(target.0), i64::from(target.1));
+    let whole = Reach::Rect(0, 0, target.0, target.1);
+    if tw == 0 || th == 0 || placement.size.0 <= 0 || placement.size.1 <= 0 {
+        return Reach::Nothing;
+    }
+    let (x0, y0, x1, y1) = match (transformed, inverse) {
+        (false, _) => {
+            let (ox, oy) = (i64::from(placement.origin.0), i64::from(placement.origin.1));
+            (
+                ox,
+                oy,
+                ox + i64::from(placement.size.0),
+                oy + i64::from(placement.size.1),
+            )
+        }
+        (true, None) => return whole,
+        (true, Some(inv)) => {
+            let Some(fwd) = inv.inverse() else {
+                return whole;
+            };
+            let k = f64::from(k);
+            if !(k.is_finite() && k > 0.0) {
+                return whole;
+            }
+            // Layer points whose bilinear lookup touches a texel of the picture.
+            let lx0 = (f64::from(placement.origin.0) - 0.5) / k;
+            let ly0 = (f64::from(placement.origin.1) - 0.5) / k;
+            let lx1 = (f64::from(placement.origin.0) + f64::from(placement.size.0) + 0.5) / k;
+            let ly1 = (f64::from(placement.origin.1) + f64::from(placement.size.1) + 0.5) / k;
+            let (a, b, c, d) = (
+                f64::from(fwd.a),
+                f64::from(fwd.b),
+                f64::from(fwd.c),
+                f64::from(fwd.d),
+            );
+            let (tx, ty) = (f64::from(fwd.tx), f64::from(fwd.ty));
+            let (mut cx0, mut cy0, mut cx1, mut cy1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for (lx, ly) in [(lx0, ly0), (lx1, ly0), (lx0, ly1), (lx1, ly1)] {
+                let (cx, cy) = (a * lx + c * ly + tx, b * lx + d * ly + ty);
+                cx0 = cx0.min(cx);
+                cy0 = cy0.min(cy);
+                cx1 = cx1.max(cx);
+                cy1 = cy1.max(cy);
+            }
+            if !(cx0.is_finite() && cy0.is_finite() && cx1.is_finite() && cy1.is_finite()) {
+                return whole;
+            }
+            // Pixels whose centre (p + 0.5) lies in that box, and one more round it.
+            let lim = 4.0e9;
+            let px = |v: f64| v.clamp(-lim, lim) as i64;
+            (
+                px((cx0 - 0.5).floor()) - 1,
+                px((cy0 - 0.5).floor()) - 1,
+                px((cx1 - 0.5).ceil()) + 2,
+                px((cy1 - 0.5).ceil()) + 2,
+            )
+        }
+    };
+    let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(tw), y1.min(th));
+    if x1 <= x0 || y1 <= y0 {
+        return Reach::Nothing;
+    }
+    Reach::Rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32)
 }
 
 /// How many idle work textures of `size` are kept between two composes (see `trim_pool`).
@@ -1054,6 +1402,77 @@ fn fullscreen_pipeline_at(
     layout: &wgpu::BindGroupLayout,
     fragment_entry: &str,
 ) -> wgpu::RenderPipeline {
+    fullscreen_pipeline_with(device, label, shader, layout, fragment_entry, &[])
+}
+
+/// The passes of the live filter shader (`filter.wgsl`), one set per filter kind: the shader's
+/// `KIND` is a pipeline-overridable constant, so each kind's pipelines hold only that kind's code.
+/// Made the first time a kind is drawn and kept for the life of the compositor (a few dozen kinds
+/// at most); nothing is made per frame.
+pub(crate) struct FilterPipes {
+    shader: wgpu::ShaderModule,
+    /// kind -> (fs_h, fs_mid, fs_final); the first two only for kinds that use them.
+    made: HashMap<u32, KindPipes>,
+}
+
+#[derive(Clone)]
+struct KindPipes {
+    h: Option<wgpu::RenderPipeline>,
+    mid: Option<wgpu::RenderPipeline>,
+    last: wgpu::RenderPipeline,
+}
+
+impl FilterPipes {
+    fn new(device: &wgpu::Device) -> Self {
+        Self {
+            shader: device.create_shader_module(wgpu::include_wgsl!("shaders/filter.wgsl")),
+            made: HashMap::new(),
+        }
+    }
+
+    /// The pipelines of `kind`, with the first passes when `passes` asks for them (made now when
+    /// they do not exist yet).
+    fn get(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        kind: u32,
+        passes: u32,
+    ) -> &KindPipes {
+        let shader = &self.shader;
+        let make = |entry: &str| {
+            fullscreen_pipeline_with(
+                device,
+                &format!("filter {entry} {kind}"),
+                shader,
+                layout,
+                entry,
+                &[("KIND", f64::from(kind))],
+            )
+        };
+        let pipes = self.made.entry(kind).or_insert_with(|| KindPipes {
+            h: None,
+            mid: None,
+            last: make("fs_final"),
+        });
+        if passes >= 2 && pipes.h.is_none() {
+            pipes.h = Some(make("fs_h"));
+        }
+        if passes >= 3 && pipes.mid.is_none() {
+            pipes.mid = Some(make("fs_mid"));
+        }
+        pipes
+    }
+}
+
+fn fullscreen_pipeline_with(
+    device: &wgpu::Device,
+    label: &str,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::BindGroupLayout,
+    fragment_entry: &str,
+    constants: &[(&str, f64)],
+) -> wgpu::RenderPipeline {
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
         bind_group_layouts: &[Some(layout)],
@@ -1071,7 +1490,10 @@ fn fullscreen_pipeline_at(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(fragment_entry),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
             targets: &[Some(wgpu::ColorTargetState {
                 format: WORK_FORMAT,
                 blend: None,
@@ -1105,9 +1527,24 @@ impl Compositor {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let blend = fullscreen_pipeline(device, "blend", &blend_shader, &blend_layout);
+        let zero_space = device.buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("no blend space"),
+            contents: bytemuck::cast_slice(&[[0.0f32; 4]; SPACE_VEC4S]),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
 
         let mip_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/mip.wgsl"));
         let mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1151,7 +1588,6 @@ impl Compositor {
         });
         let adjust = fullscreen_pipeline(device, "adjust", &adjust_shader, &adjust_layout);
 
-        let filter_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/filter.wgsl"));
         let uniform_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1173,22 +1609,11 @@ impl Compositor {
                 texture_entry(5),
             ],
         });
-        let filter_h =
-            fullscreen_pipeline_at(device, "filter h", &filter_shader, &filter_layout, "fs_h");
-        let filter_mid = fullscreen_pipeline_at(
-            device,
-            "filter mid",
-            &filter_shader,
-            &filter_layout,
-            "fs_mid",
-        );
-        let filter_final = fullscreen_pipeline_at(
-            device,
-            "filter final",
-            &filter_shader,
-            &filter_layout,
-            "fs_final",
-        );
+        let zero_kernel = device.buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("zero filter kernel"),
+            contents: bytemuck::cast_slice(&[0.0f32; KERNEL_FLOATS]),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
 
         Self {
             blend,
@@ -1199,11 +1624,14 @@ impl Compositor {
             mip_layout,
             adjust,
             adjust_layout,
-            filter_h,
-            filter_mid,
-            filter_final,
+            filter_pipes: FilterPipes::new(device),
             filter_layout,
+            zero_kernel,
+            zero_space,
             stack: crate::stack::StackPipeline::new(device),
+            sticker: crate::sticker::StickerPipeline::new(device),
+            particles: crate::particles::ParticlePipeline::new(device),
+            puppet: crate::puppet::PuppetPipeline::new(device),
             size: (0, 0),
             layer_textures: HashMap::new(),
             mask_textures: HashMap::new(),
@@ -1252,6 +1680,8 @@ impl Compositor {
             coarse_pools: HashMap::new(),
             coarse_used: HashSet::new(),
             reduced: HashMap::new(),
+            reduced_masks: HashMap::new(),
+            detail_reduced: HashMap::new(),
             detail_layer_textures: HashMap::new(),
             detail_huge: HashSet::new(),
             canvas: (0, 0),
@@ -1262,7 +1692,31 @@ impl Compositor {
             display_scale: 1.0,
             passes: AtomicUsize::new(0),
             cost_probe: None,
+            bounded_mode: BoundedPasses::from_env(),
+            bounded: AtomicUsize::new(0),
+            culled: AtomicUsize::new(0),
         }
+    }
+
+    /// When pixel layers are drawn only over the part of the target they can reach (see
+    /// `BoundedPasses`; `Auto` by default).
+    pub fn set_bounded_passes(&mut self, mode: BoundedPasses) {
+        self.bounded_mode = mode;
+    }
+
+    /// Bytes of the sticker outline's distance-field textures (two 16-bit integer pairs; kept
+    /// between uses unless the target is bigger than 16 megapixels).
+    pub fn sticker_texture_bytes(&self) -> u64 {
+        self.sticker.bytes()
+    }
+
+    /// Pixel layers drawn over a part of the target only, and layers left out because they
+    /// could not reach it, since the last call (for tests and measurements).
+    pub fn take_bounded_stats(&self) -> (usize, usize) {
+        (
+            self.bounded.swap(0, Ordering::Relaxed),
+            self.culled.swap(0, Ordering::Relaxed),
+        )
     }
 
     /// Whether plain groups are drawn straight onto what is below them (`nvp_core::passthrough`;
@@ -1460,7 +1914,7 @@ impl Compositor {
         });
         let (a, b) = (self.acquire(device), self.acquire(device));
         clear(&mut encoder, &a);
-        let place = Place::of(doc, id);
+        let place = self.place_of(doc, id);
         let mut mask = self.mask_for(doc, id, place);
         mask.enabled = true;
         // The blend pass needs some source texture; the mask-view mode never reads it.
@@ -1499,6 +1953,9 @@ impl Compositor {
         // A floating-point document: an exposure adjustment may take values above white.
         self.hdr = doc.is_float();
         self.encoded = doc.blend_space().is_encoded();
+        // A compose begins: the particle buffer's ranges are free again.
+        self.particles.begin(queue);
+        self.puppet.begin(queue);
         // Layers that are shown come first: they must have their textures. Hidden ones are kept
         // (so showing them again is instant) only while the texture budget allows.
         let hidden = |id: LayerId| -> bool {
@@ -1513,7 +1970,20 @@ impl Compositor {
         };
         let mut ids = doc.walk();
         ids.sort_by_key(|&id| hidden(id));
-        let mut skipped = 0;
+        // Where a layer's pixels land in the picture composed: the canvas, or the reduced copy
+        // of a canvas longer than a texture.
+        let to_proxy = Transform::scale_about(
+            self.size.0 as f32 / self.canvas.0.max(1) as f32,
+            self.size.1 as f32 / self.canvas.1.max(1) as f32,
+            (0.0, 0.0),
+        );
+        let proxy = self.proxy;
+        let to_target = |id: LayerId| {
+            let t = doc.display_transform(id);
+            if proxy { t.then(to_proxy) } else { t }
+        };
+        let mut reduced_now: HashSet<LayerId> = HashSet::new();
+        let mut reduced_masks_now: HashSet<LayerId> = HashSet::new();
         let mut old_layers = std::mem::take(&mut self.layer_textures);
         let mut old_masks = std::mem::take(&mut self.mask_textures);
         for id in ids {
@@ -1525,25 +1995,48 @@ impl Compositor {
                 continue;
             }
 
+            // A puppet's bent mesh is drawn on the GPU from the layer's own pixels.
             let shown = (layer.kind == LayerKind::Pixel)
-                .then(|| nvp_raster::display_image(doc, id))
+                .then(|| {
+                    if is_puppet(doc, id) {
+                        doc.picture(id).map(nvp_raster::warp::Display::Own)
+                    } else {
+                        nvp_raster::display_image(doc, id)
+                    }
+                })
                 .flatten();
             if let Some(img) = shown.as_ref().map(|d| d.image()) {
                 let huge = img.width() > self.max_side || img.height() > self.max_side;
-                if huge && self.proxy {
-                    // The canvas is shown as a reduced copy and this picture cannot be a
-                    // texture as it is: it is reduced as well (the detail render brings the
-                    // real pixels when zoomed in).
-                    let f = reduction_for(img.width(), img.height(), self.max_side);
-                    let max_side = self.max_side;
+                // A picture longer than the GPU's texture limit shows only the tiles that can
+                // reach the canvas; when those do not fit one texture (the picture is shown
+                // whole and smaller than its pixels), a reduced copy is shown instead.
+                let plan = if huge {
+                    plan_window(
+                        to_target(id),
+                        self.size,
+                        (img.width(), img.height()),
+                        self.max_side,
+                        TILE_SIZE,
+                    )
+                } else {
+                    Some((1, (0, 0, u32::MAX, u32::MAX)))
+                };
+                let in_window = |(tx, ty): (u32, u32)| {
+                    plan.is_some_and(|(_, (a, b, c, d))| {
+                        (a..=c).contains(&tx) && (b..=d).contains(&ty)
+                    })
+                };
+                if let Some((f, _)) = plan.filter(|(f, _)| *f > 1) {
                     let reduced = self
                         .reduced
                         .entry(id)
                         .or_insert_with(|| Reduced::new(f, (img.width(), img.height())));
                     reduced.update(img, f);
+                    reduced_now.insert(id);
                     let tiles: Vec<TileRef<'_>> = reduced
                         .image
                         .tiles()
+                        .filter(|(key, _)| in_window(*key))
                         .map(|(key, t)| (key, t.version(), t.data(), Extra::None))
                         .collect();
                     let extent = (reduced.image.width(), reduced.image.height());
@@ -1558,41 +2051,200 @@ impl Compositor {
                         4,
                         false,
                         0,
-                        Some(max_side),
+                        Some(self.max_side),
                     );
                     if let Some(mut t) = slot {
                         t.k = 1.0 / f as f32;
                         self.layer_textures.insert(id, t);
                     }
-                    continue;
+                } else {
+                    let tiles: Vec<TileRef<'_>> = img
+                        .tiles()
+                        .filter(|(key, _)| in_window(*key))
+                        .map(|(key, t)| {
+                            let extra = match (t.float(), t.lo()) {
+                                (Some(fl), _) => Extra::Float(fl),
+                                (None, Some(lo)) => Extra::Lo(lo),
+                                (None, None) => Extra::None,
+                            };
+                            (key, t.version(), t.data(), extra)
+                        })
+                        .collect();
+                    let (format, bpp) = if img.is_deep() || img.is_float() {
+                        (DEEP_FORMAT, 8)
+                    } else {
+                        (LAYER_FORMAT, 4)
+                    };
+                    let linear = img.is_float();
+                    let mut slot = old_layers.remove(&id);
+                    // Sized by the layer's own storage, which can differ from the canvas after a
+                    // crop.
+                    let extent = (img.width(), img.height());
+                    let limit = huge.then_some(self.max_side);
+                    sync_sparse(
+                        device, queue, extent, &mut slot, &tiles, format, bpp, linear, 0, limit,
+                    );
+                    if let Some(mut t) = slot {
+                        t.k = 1.0;
+                        self.layer_textures.insert(id, t);
+                    }
                 }
-                // A picture longer than the GPU's texture limit shows only the tiles that can
-                // reach the canvas.
-                let window = if huge {
-                    visible_tiles(
-                        doc.display_transform(id),
-                        doc.canvas_size(),
-                        (img.width(), img.height()),
+            }
+
+            if let Some(mask) = doc.mask(id) {
+                // A mask longer than the texture limit is cut to the tiles that can show. Masks
+                // of pixel layers and groups (drawn by the blend pass, which knows reduced
+                // masks) are reduced when those tiles do not fit one texture; the masks of
+                // adjustment and filter layers are not (their passes read masks on the canvas
+                // grid), so those keep the tiles that fit and are cut at the far edge.
+                let mask_huge = mask.width() > self.max_side || mask.height() > self.max_side;
+                let can_reduce = matches!(layer.kind, LayerKind::Pixel | LayerKind::Group);
+                let plan = if mask_huge {
+                    plan_window(
+                        to_target(id),
+                        self.size,
+                        (mask.width(), mask.height()),
                         self.max_side,
+                        if can_reduce { TILE_SIZE } else { 1 },
                     )
                 } else {
-                    Some((0, 0, u32::MAX, u32::MAX))
+                    Some((1, (0, 0, u32::MAX, u32::MAX)))
                 };
-                let too_wide = window.is_some_and(|(a, b, c, d)| {
-                    huge && ((c - a + 1) * TILE_SIZE > self.max_side
-                        || (d - b + 1) * TILE_SIZE > self.max_side)
-                });
-                if too_wide {
-                    skipped += 1;
+                let in_window = |(tx, ty): (u32, u32)| {
+                    plan.is_some_and(|(_, (a, b, c, d))| {
+                        (a..=c).contains(&tx) && (b..=d).contains(&ty)
+                    })
+                };
+                let mut slot = old_masks.remove(&id);
+                let f = plan.map_or(1, |(f, _)| f);
+                if f > 1 {
+                    let reduced = self
+                        .reduced_masks
+                        .entry(id)
+                        .or_insert_with(|| ReducedMask::new(f, (0, 0), mask.default_value()));
+                    reduced.update(mask, f);
+                    reduced_masks_now.insert(id);
+                    let tiles: Vec<TileRef<'_>> = reduced
+                        .tiles
+                        .iter()
+                        .filter(|(key, _)| in_window(**key))
+                        .map(|(key, (v, data))| (*key, *v, data.as_slice(), Extra::None))
+                        .collect();
+                    sync_sparse(
+                        device,
+                        queue,
+                        reduced.size,
+                        &mut slot,
+                        &tiles,
+                        MASK_FORMAT,
+                        1,
+                        false,
+                        mask.default_value(),
+                        Some(self.max_side),
+                    );
+                } else {
+                    let tiles: Vec<TileRef<'_>> = mask
+                        .tiles()
+                        .filter(|(key, _)| in_window(*key))
+                        .map(|(key, data)| {
+                            (key, mask.tile_version(key).unwrap_or(0), data, Extra::None)
+                        })
+                        .collect();
+                    sync_sparse(
+                        device,
+                        queue,
+                        (mask.width(), mask.height()),
+                        &mut slot,
+                        &tiles,
+                        MASK_FORMAT,
+                        1,
+                        false,
+                        mask.default_value(),
+                        mask_huge.then_some(self.max_side),
+                    );
                 }
+                if let Some(mut t) = slot {
+                    t.k = 1.0 / f as f32;
+                    self.mask_textures.insert(id, t);
+                }
+            }
+        }
+        // Reduced copies of layers that are gone or no longer reduced are let go.
+        self.reduced.retain(|id, _| reduced_now.contains(id));
+        self.reduced_masks
+            .retain(|id, _| reduced_masks_now.contains(id));
+        self.skipped_layers = 0;
+        self.over_budget =
+            self.texture_budget > 0 && self.layer_texture_bytes() > self.texture_budget;
+    }
+
+    /// For a detail render: the tiles of the layers longer than a texture that the view can
+    /// reach, at full size, or from a reduced copy when the view shows more of such a layer
+    /// than one texture holds.
+    fn sync_detail_windows(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        doc: &Document,
+        view: DetailView,
+    ) {
+        self.detail_huge.clear();
+        let mut old = std::mem::take(&mut self.detail_layer_textures);
+        let mut reduced_now: HashSet<LayerId> = HashSet::new();
+        for id in doc.walk() {
+            let Some(layer) = doc.layer(id) else { continue };
+            if layer.kind != LayerKind::Pixel || !layer.visible || is_puppet(doc, id) {
+                continue;
+            }
+            let Some(shown) = nvp_raster::display_image(doc, id) else {
+                continue;
+            };
+            let img = shown.image();
+            if img.width() <= self.max_side && img.height() <= self.max_side {
+                continue;
+            }
+            self.detail_huge.insert(id);
+            let plan = plan_window(
+                doc.display_transform(id).then(view.camera),
+                view.size,
+                (img.width(), img.height()),
+                self.max_side,
+                TILE_SIZE,
+            );
+            let in_window = |(tx, ty): (u32, u32)| {
+                plan.is_some_and(|(_, (a, b, c, d))| (a..=c).contains(&tx) && (b..=d).contains(&ty))
+            };
+            let mut slot = old.remove(&id);
+            let f = plan.map_or(1, |(f, _)| f);
+            if f > 1 {
+                let reduced = self
+                    .detail_reduced
+                    .entry(id)
+                    .or_insert_with(|| Reduced::new(f, (img.width(), img.height())));
+                reduced.update(img, f);
+                reduced_now.insert(id);
+                let tiles: Vec<TileRef<'_>> = reduced
+                    .image
+                    .tiles()
+                    .filter(|(key, _)| in_window(*key))
+                    .map(|(key, t)| (key, t.version(), t.data(), Extra::None))
+                    .collect();
+                sync_sparse(
+                    device,
+                    queue,
+                    (reduced.image.width(), reduced.image.height()),
+                    &mut slot,
+                    &tiles,
+                    LAYER_FORMAT,
+                    4,
+                    false,
+                    0,
+                    Some(self.max_side),
+                );
+            } else {
                 let tiles: Vec<TileRef<'_>> = img
                     .tiles()
-                    .filter(|((tx, ty), _)| {
-                        !too_wide
-                            && window.is_some_and(|(a, b, c, d)| {
-                                (a..=c).contains(tx) && (b..=d).contains(ty)
-                            })
-                    })
+                    .filter(|(key, _)| in_window(*key))
                     .map(|(key, t)| {
                         let extra = match (t.float(), t.lo()) {
                             (Some(fl), _) => Extra::Float(fl),
@@ -1607,141 +2259,25 @@ impl Compositor {
                 } else {
                     (LAYER_FORMAT, 4)
                 };
-                let linear = img.is_float();
-                let mut slot = old_layers.remove(&id);
-                // Sized by the layer's own storage, which can differ from the canvas after a crop.
-                let extent = (img.width(), img.height());
-                let limit = huge.then_some(self.max_side);
-                sync_sparse(
-                    device, queue, extent, &mut slot, &tiles, format, bpp, linear, 0, limit,
-                );
-                if let Some(t) = slot {
-                    self.layer_textures.insert(id, t);
-                }
-            }
-
-            if let Some(mask) = doc.mask(id) {
-                // A mask longer than the texture limit is cut to the tiles that can show.
-                let mask_huge = mask.width() > self.max_side || mask.height() > self.max_side;
-                let mask_window = if mask_huge {
-                    visible_tiles(
-                        doc.display_transform(id),
-                        doc.canvas_size(),
-                        (mask.width(), mask.height()),
-                        self.max_side,
-                    )
-                } else {
-                    Some((0, 0, u32::MAX, u32::MAX))
-                };
-                let mask_ok = mask_window.is_some_and(|(a, b, c, d)| {
-                    !mask_huge
-                        || ((c - a + 1) * TILE_SIZE <= self.max_side
-                            && (d - b + 1) * TILE_SIZE <= self.max_side)
-                });
-                let tiles: Vec<TileRef<'_>> = mask
-                    .tiles()
-                    .filter(|((tx, ty), _)| {
-                        mask_ok
-                            && mask_window.is_some_and(|(a, b, c, d)| {
-                                (a..=c).contains(tx) && (b..=d).contains(ty)
-                            })
-                    })
-                    .map(|(key, data)| {
-                        (key, mask.tile_version(key).unwrap_or(0), data, Extra::None)
-                    })
-                    .collect();
-                let mut slot = old_masks.remove(&id);
                 sync_sparse(
                     device,
                     queue,
-                    (mask.width(), mask.height()),
+                    (img.width(), img.height()),
                     &mut slot,
                     &tiles,
-                    MASK_FORMAT,
-                    1,
-                    false,
-                    mask.default_value(),
-                    mask_huge.then_some(self.max_side),
+                    format,
+                    bpp,
+                    img.is_float(),
+                    0,
+                    Some(self.max_side),
                 );
-                if let Some(t) = slot {
-                    self.mask_textures.insert(id, t);
-                }
             }
-        }
-        // Reduced copies of layers that are gone or no longer huge are let go.
-        let keep: HashSet<LayerId> = self.layer_textures.keys().copied().collect();
-        self.reduced.retain(|id, _| keep.contains(id));
-        self.skipped_layers = skipped;
-        self.over_budget =
-            self.texture_budget > 0 && self.layer_texture_bytes() > self.texture_budget;
-    }
-
-    /// For the detail render of a canvas shown as a reduced copy: the tiles of the huge layers
-    /// that the view can reach, at full size.
-    fn sync_detail_windows(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        doc: &Document,
-        view: DetailView,
-    ) {
-        self.detail_huge.clear();
-        let mut old = std::mem::take(&mut self.detail_layer_textures);
-        for id in doc.walk() {
-            let Some(layer) = doc.layer(id) else { continue };
-            if layer.kind != LayerKind::Pixel || !layer.visible {
-                continue;
-            }
-            let Some(shown) = nvp_raster::display_image(doc, id) else {
-                continue;
-            };
-            let img = shown.image();
-            if img.width() <= self.max_side && img.height() <= self.max_side {
-                continue;
-            }
-            self.detail_huge.insert(id);
-            let window = visible_tiles(
-                doc.display_transform(id).then(view.camera),
-                view.size,
-                (img.width(), img.height()),
-                self.max_side,
-            );
-            let tiles: Vec<TileRef<'_>> = img
-                .tiles()
-                .filter(|((tx, ty), _)| {
-                    window.is_some_and(|(a, b, c, d)| (a..=c).contains(tx) && (b..=d).contains(ty))
-                })
-                .map(|(key, t)| {
-                    let extra = match (t.float(), t.lo()) {
-                        (Some(fl), _) => Extra::Float(fl),
-                        (None, Some(lo)) => Extra::Lo(lo),
-                        (None, None) => Extra::None,
-                    };
-                    (key, t.version(), t.data(), extra)
-                })
-                .collect();
-            let (format, bpp) = if img.is_deep() || img.is_float() {
-                (DEEP_FORMAT, 8)
-            } else {
-                (LAYER_FORMAT, 4)
-            };
-            let mut slot = old.remove(&id);
-            sync_sparse(
-                device,
-                queue,
-                (img.width(), img.height()),
-                &mut slot,
-                &tiles,
-                format,
-                bpp,
-                img.is_float(),
-                0,
-                Some(self.max_side),
-            );
-            if let Some(t) = slot {
+            if let Some(mut t) = slot {
+                t.k = 1.0 / f as f32;
                 self.detail_layer_textures.insert(id, t);
             }
         }
+        self.detail_reduced.retain(|id, _| reduced_now.contains(id));
     }
 
     /// Limits the GPU memory the layer textures may hold, in bytes (0 = no limit). Over the limit
@@ -1780,16 +2316,47 @@ impl Compositor {
     /// Where layer `id` lands in the texture being drawn: the canvas for a normal render, the
     /// camera's target for a detail render (then always through the general transform).
     fn place_of(&self, doc: &Document, id: LayerId) -> Place {
-        match self.detail_ctx.as_ref().map(|d| d.camera) {
-            None => Place::of(doc, id),
+        let camera = self.detail_ctx.as_ref().map(|d| d.camera);
+        // A 3D or motion-blurred layer: its samples (always the general path).
+        if let Some(shown) = doc.shown_space(id)
+            && let Some(space) = SpaceUse::of(shown, camera)
+        {
+            return Place {
+                shift: (0, 0),
+                inverse: Some(Transform::IDENTITY),
+                space: Some(space),
+            };
+        }
+        match camera {
+            None => {
+                let place = Place::of(doc, id);
+                // A reduced copy (of the picture or of its mask) is only sampled through the
+                // general path, which knows texels per layer pixel.
+                let reduced = |t: Option<&SparseTex>| t.is_some_and(|t| t.k != 1.0);
+                if place.inverse.is_none()
+                    && place.shift.0 != i32::MAX / 2
+                    && (reduced(self.layer_textures.get(&id))
+                        || reduced(self.mask_textures.get(&id)))
+                    && let Some(inverse) = doc.display_transform(id).inverse()
+                {
+                    return Place {
+                        shift: (0, 0),
+                        inverse: Some(inverse),
+                        space: None,
+                    };
+                }
+                place
+            }
             Some(camera) => match doc.display_transform(id).then(camera).inverse() {
                 Some(inverse) => Place {
                     shift: (0, 0),
                     inverse: Some(inverse),
+                    space: None,
                 },
                 None => Place {
                     shift: (i32::MAX / 2, 0),
                     inverse: None,
+                    space: None,
                 },
             },
         }
@@ -1815,9 +2382,7 @@ impl Compositor {
         let shown = doc.for_render();
         let doc = &*shown;
         self.sync_layer_textures(device, queue, doc);
-        if self.proxy {
-            self.sync_detail_windows(device, queue, doc, view);
-        }
+        self.sync_detail_windows(device, queue, doc, view);
         let mut uploaded = HashMap::new();
         let mut kept = std::mem::take(&mut self.piece_textures);
         for p in pictures {
@@ -2076,10 +2641,7 @@ impl Compositor {
                     nvp_core::BlendMode::Normal.index(),
                     1.0,
                     &MaskUse::off(),
-                    Place {
-                        shift: (0, 0),
-                        inverse: None,
-                    },
+                    Place::NONE,
                     &OPEN_BLEND_IF,
                 );
                 self.pool.push(layers);
@@ -2135,6 +2697,7 @@ impl Compositor {
             Place {
                 shift: (0, 0),
                 inverse: Some(to_small.inverse().unwrap_or(Transform::IDENTITY)),
+                space: None,
             },
             &OPEN_BLEND_IF,
         );
@@ -2233,6 +2796,7 @@ impl Compositor {
         let place = Place {
             shift: (0, 0),
             inverse: Some(to_small),
+            space: None,
         };
         // An enlarged composite, not a layer's pixels: always the smooth filter.
         let nearest = self
@@ -2341,11 +2905,89 @@ impl Compositor {
                 layer.opacity,
             );
             match layer.kind {
+                LayerKind::Pixel if is_puppet(doc, id) && doc.shown_space(id).is_none() => {
+                    if let Some((made, rect)) = self.puppet_picture(device, encoder, doc, id) {
+                        let view = made.create_view(&Default::default());
+                        let src = Source {
+                            view: &view,
+                            placement: canvas,
+                            srgb: false,
+                            layer: false,
+                            k: 1.0,
+                            direct: false,
+                        };
+                        let total = u64::from(self.size.0) * u64::from(self.size.1);
+                        let bounded = Some(rect).filter(|&(_, _, w, h)| match self.bounded_mode {
+                            BoundedPasses::Always => true,
+                            BoundedPasses::Auto => u64::from(w) * u64::from(h) * 2 <= total,
+                            BoundedPasses::Off => false,
+                        });
+                        match bounded {
+                            Some((x, y, w, h)) => {
+                                let at = wgpu::Origin3d { x, y, z: 0 };
+                                encoder.copy_texture_to_texture(
+                                    wgpu::TexelCopyTextureInfo {
+                                        texture: &a,
+                                        mip_level: 0,
+                                        origin: at,
+                                        aspect: wgpu::TextureAspect::All,
+                                    },
+                                    wgpu::TexelCopyTextureInfo {
+                                        texture: &b,
+                                        mip_level: 0,
+                                        origin: at,
+                                        aspect: wgpu::TextureAspect::All,
+                                    },
+                                    wgpu::Extent3d {
+                                        width: w,
+                                        height: h,
+                                        depth_or_array_layers: 1,
+                                    },
+                                );
+                                self.blend_pass_in(
+                                    device,
+                                    encoder,
+                                    &b,
+                                    &src,
+                                    &a,
+                                    mode,
+                                    opacity,
+                                    &MaskUse::off(),
+                                    Place::NONE,
+                                    &blend_if_floats(layer),
+                                    Some((x, y, w, h)),
+                                );
+                                self.bounded.fetch_add(1, Ordering::Relaxed);
+                            }
+                            None => {
+                                self.blend_pass(
+                                    device,
+                                    encoder,
+                                    &a,
+                                    &src,
+                                    &b,
+                                    mode,
+                                    opacity,
+                                    &MaskUse::off(),
+                                    Place::NONE,
+                                    &blend_if_floats(layer),
+                                );
+                                std::mem::swap(&mut a, &mut b);
+                            }
+                        }
+                        self.pool.push(made);
+                    } else {
+                        self.culled.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
                 LayerKind::Pixel => {
                     let place = self.place_of(doc, id);
+                    // A 3D or blurred layer is drawn from its own pixels (a picture made for
+                    // the flat layer would not fit its perspective).
                     let picture = self
                         .detail_ctx
                         .as_ref()
+                        .filter(|_| place.space.is_none())
                         .and_then(|d| d.pictures.get(&id))
                         .map(|p| {
                             (
@@ -2368,7 +3010,6 @@ impl Compositor {
                         }
                     } else {
                         let in_view_detail = self.detail_ctx.as_ref().is_some_and(|d| d.view)
-                            && self.proxy
                             && self.detail_huge.contains(&id);
                         let Some(lt) = (if in_view_detail {
                             self.detail_layer_textures.get(&id)
@@ -2388,19 +3029,90 @@ impl Compositor {
                         }
                     };
                     let mask = self.mask_for(doc, id, place);
-                    self.blend_pass(
-                        device,
-                        encoder,
-                        &a,
-                        &src,
-                        &b,
-                        mode,
-                        opacity,
-                        &mask,
-                        place,
-                        &blend_if_floats(layer),
-                    );
-                    std::mem::swap(&mut a, &mut b);
+                    let reach = if self.bounded_mode == BoundedPasses::Off {
+                        Reach::Rect(0, 0, self.size.0, self.size.1)
+                    } else if let Some(sp) = &place.space {
+                        sp.reach(src.placement, src.k, self.size)
+                    } else {
+                        layer_reach(
+                            src.placement,
+                            src.k,
+                            place.inverse,
+                            place.inverse.is_some() && !src.direct,
+                            self.size,
+                        )
+                    };
+                    let rect = match reach {
+                        Reach::Nothing => {
+                            self.culled.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        Reach::Rect(x, y, w, h) => {
+                            let area = u64::from(w) * u64::from(h);
+                            let total = u64::from(self.size.0) * u64::from(self.size.1);
+                            match self.bounded_mode {
+                                BoundedPasses::Always => Some((x, y, w, h)),
+                                BoundedPasses::Auto if area * 2 <= total => Some((x, y, w, h)),
+                                _ => None,
+                            }
+                        }
+                    };
+                    match rect {
+                        Some(r) => {
+                            // The backdrop under the rectangle is copied aside and the pass
+                            // writes into `a` itself; the rest of `a` already is the result.
+                            let (x, y, w, h) = r;
+                            let at = wgpu::Origin3d { x, y, z: 0 };
+                            encoder.copy_texture_to_texture(
+                                wgpu::TexelCopyTextureInfo {
+                                    texture: &a,
+                                    mip_level: 0,
+                                    origin: at,
+                                    aspect: wgpu::TextureAspect::All,
+                                },
+                                wgpu::TexelCopyTextureInfo {
+                                    texture: &b,
+                                    mip_level: 0,
+                                    origin: at,
+                                    aspect: wgpu::TextureAspect::All,
+                                },
+                                wgpu::Extent3d {
+                                    width: w,
+                                    height: h,
+                                    depth_or_array_layers: 1,
+                                },
+                            );
+                            self.blend_pass_in(
+                                device,
+                                encoder,
+                                &b,
+                                &src,
+                                &a,
+                                mode,
+                                opacity,
+                                &mask,
+                                place,
+                                &blend_if_floats(layer),
+                                Some(r),
+                            );
+                            self.bounded.fetch_add(1, Ordering::Relaxed);
+                        }
+                        None => {
+                            self.blend_pass(
+                                device,
+                                encoder,
+                                &a,
+                                &src,
+                                &b,
+                                mode,
+                                opacity,
+                                &mask,
+                                place,
+                                &blend_if_floats(layer),
+                            );
+                            std::mem::swap(&mut a, &mut b);
+                        }
+                    }
                 }
                 LayerKind::Group => {
                     let group = if layer.group_mode.is_live() {
@@ -2467,6 +3179,66 @@ impl Compositor {
         }
         self.pool.push(b);
         a
+    }
+
+    /// Draws the bent mesh of puppet layer `id` into a fresh work texture (the caller blends it
+    /// and gives it back to the pool), with the target rectangle it can reach; `None` when the
+    /// layer has no texture or the mesh misses the target.
+    fn puppet_picture(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        doc: &Document,
+        id: LayerId,
+    ) -> Option<(wgpu::Texture, (u32, u32, u32, u32))> {
+        let layer = doc.layer(id)?;
+        let nvp_core::WarpKind::Triangles { rest, posed, tris } = &layer.warp.as_ref()?.kind else {
+            return None;
+        };
+        let camera = self.detail_ctx.as_ref().map(|d| d.camera);
+        let to_target = match camera {
+            Some(c) => doc.effective_transform(id).then(c),
+            None => doc.effective_transform(id),
+        };
+        let rect = crate::puppet::mesh_reach(posed, to_target, self.size)?;
+        let lt = self.layer_textures.get(&id)?;
+        let lt_view = lt.texture.create_view(&Default::default());
+        let pl = lt.placement();
+        let mask_tex = doc
+            .mask(id)
+            .filter(|_| layer.mask_enabled)
+            .and_then(|m| Some((m, self.mask_textures.get(&id)?)));
+        let mask_view = mask_tex.map(|(_, t)| t.texture.create_view(&Default::default()));
+        let mask = match (mask_tex, &mask_view) {
+            (Some((m, t)), Some(v)) => {
+                let mp = t.placement();
+                Some((
+                    v,
+                    mp.origin,
+                    mp.size,
+                    t.k,
+                    f32::from(m.default_value()) / 255.0,
+                ))
+            }
+            _ => None,
+        };
+        let src = crate::puppet::MeshSource {
+            view: &lt_view,
+            origin: pl.origin,
+            size: pl.size,
+            k: lt.k,
+            srgb: !lt.linear && !self.encoded,
+            linear_work: !self.encoded,
+            mask,
+        };
+        let made = self.acquire(device);
+        let view = made.create_view(&Default::default());
+        self.passes.fetch_add(1, Ordering::Relaxed);
+        let size = self.size;
+        self.puppet.draw(
+            device, encoder, &view, size, to_target, rest, posed, tris, &src,
+        );
+        Some((made, rect))
     }
 
     /// Blends `group` (the picture of group `id`, from its children) onto `a` into `out` with
@@ -2575,6 +3347,7 @@ impl Compositor {
                     ),
                     view: tex.map(|t| t.texture.create_view(&Default::default())),
                     general: place.inverse.is_some(),
+                    k: tex.map_or(1.0, |t| t.k),
                 }
             }
         }
@@ -2593,6 +3366,28 @@ impl Compositor {
         mask: &MaskUse,
         place: Place,
         blend_if: &[f32; 8],
+    ) {
+        self.blend_pass_in(
+            device, encoder, backdrop, src, out, mode, opacity, mask, place, blend_if, None,
+        );
+    }
+
+    /// `blend_pass`, but with `scissor` (x, y, width, height) only that rectangle of `out` is
+    /// drawn and the rest of it is kept as it was (`out` must not be `backdrop`).
+    #[allow(clippy::too_many_arguments)]
+    fn blend_pass_in(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        backdrop: &wgpu::Texture,
+        src: &Source<'_>,
+        out: &wgpu::Texture,
+        mode: u32,
+        opacity: f32,
+        mask: &MaskUse,
+        place: Place,
+        blend_if: &[f32; 8],
+        scissor: Option<(u32, u32, u32, u32)>,
     ) {
         self.passes.fetch_add(1, Ordering::Relaxed);
         let inv = place.inverse;
@@ -2625,16 +3420,33 @@ impl Compositor {
                 encoded: if self.encoded { 1.0 } else { 0.0 },
                 bi_this: [blend_if[0], blend_if[1], blend_if[2], blend_if[3]],
                 bi_under: [blend_if[4], blend_if[5], blend_if[6], blend_if[7]],
+                mask_k: mask.k,
+                pad_c: 0.0,
+                pad_d: 0.0,
+                pad_e: 0.0,
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let backdrop_view = backdrop.create_view(&Default::default());
         let dummy_view = self.dummy_mask.create_view(&Default::default());
         let mask_view = mask.view.as_ref().unwrap_or(&dummy_view);
+        // Only a 3D or motion-blurred layer needs its own samples; the rest share a zero block.
+        let own_space = place.space.map(|s| {
+            device.buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("blend space"),
+                contents: bytemuck::cast_slice(&s.uniform()),
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
+        });
+        let space_buffer = own_space.as_ref().unwrap_or(&self.zero_space);
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("blend"),
             layout: &self.blend_layout,
             entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: space_buffer.as_entire_binding(),
+                },
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::TextureView(&backdrop_view),
@@ -2654,7 +3466,13 @@ impl Compositor {
             ],
         });
         let out_view = out.create_view(&Default::default());
-        let mut pass = begin_pass(encoder, &out_view, "blend");
+        let mut pass = match scissor {
+            None => begin_pass(encoder, &out_view, "blend"),
+            Some(_) => begin_pass_keeping(encoder, &out_view, "blend part"),
+        };
+        if let Some((x, y, w, h)) = scissor {
+            pass.set_scissor_rect(x, y, w, h);
+        }
         pass.set_pipeline(&self.blend);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
@@ -2669,6 +3487,43 @@ impl Compositor {
         fill: &nvp_core::FillData,
     ) {
         self.passes.fetch_add(1, Ordering::Relaxed);
+        // A solid fill is one colour everywhere: the target is cleared to it (the filter shader
+        // would do the same per pixel at the cost of a full pass of that large shader).
+        if let nvp_core::FillData::Solid { color, alpha } = fill {
+            let ch = |c: f32| {
+                let v = f64::from(c.clamp(0.0, 1.0));
+                if self.encoded {
+                    v
+                } else if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let view = out.create_view(&Default::default());
+            let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("solid fill"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: ch(color[0]),
+                            g: ch(color[1]),
+                            b: ch(color[2]),
+                            a: f64::from(alpha.clamp(0.0, 1.0)),
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            return;
+        }
         use nvp_core::fill::stop_floats;
         use nvp_core::{FillData, PatternSource};
         let mut kernel = vec![0.0f32; KERNEL_FLOATS];
@@ -2848,8 +3703,12 @@ impl Compositor {
             ],
         });
         let out_view = out.create_view(&Default::default());
+        let pipe = &self
+            .filter_pipes
+            .get(device, &self.filter_layout, kind, 1)
+            .last;
         let mut pass = begin_pass(encoder, &out_view, "fill");
-        pass.set_pipeline(&self.filter_final);
+        pass.set_pipeline(pipe);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -2976,9 +3835,48 @@ impl Compositor {
                 }
                 (0, 1)
             }
+            // The distance field is made by its own passes (`sticker.rs`) into the first
+            // temporary texture; the final pass colours the rings.
+            Filter::StickerOutline(_) => (0, 2),
+            // The effects library: the settings go into the kernel buffer (in table order),
+            // except for the two blur-based effects, whose kernel is the Gaussian (settings in
+            // p0); the particles are drawn by their own pipeline into the first temporary.
+            Filter::Fx(fx) => {
+                use nvp_core::FxKind;
+                match fx.kind {
+                    FxKind::BlurDissolve | FxKind::MatteChoke => {
+                        let sigma = if fx.kind == FxKind::BlurDissolve {
+                            (1.0 - fx.get("progress")) * fx.get("radius")
+                        } else {
+                            fx.get("softness")
+                        };
+                        let k = nvp_core::filter::gaussian_kernel(sigma * scale);
+                        for (slot, v) in kernel.iter_mut().zip(&k) {
+                            *slot = *v;
+                        }
+                        ((k.len() / 2) as u32, 2)
+                    }
+                    FxKind::Particles => (0, 2),
+                    _ => {
+                        for (slot, v) in kernel.iter_mut().zip(fx.params()) {
+                            *slot = v;
+                        }
+                        (0, 1)
+                    }
+                }
+            }
+            Filter::ColourTransform { from, to } => {
+                // The 3x3 matrix, row by row, in the kernel buffer.
+                let m = nvp_core::scene::convert_matrix(from, to);
+                for (slot, v) in kernel.iter_mut().zip(m.iter().flatten()) {
+                    *slot = *v;
+                }
+                (0, 1)
+            }
             Filter::AddNoise { .. }
             | Filter::Vignette { .. }
             | Filter::ColorOverlay { .. }
+            | Filter::LumaToAlpha
             | Filter::GradientOverlay { .. }
             | Filter::PatternOverlay { .. }
             | Filter::Emboss { .. }
@@ -3015,11 +3913,24 @@ impl Compositor {
             }),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let kernel_buffer = device.buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("filter kernel"),
-            contents: bytemuck::cast_slice(&kernel),
-            usage: wgpu::BufferUsages::UNIFORM,
+        // Filters without a kernel share the zero one (no buffer made for them).
+        let own_kernel = kernel.iter().any(|v| *v != 0.0).then(|| {
+            device.buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("filter kernel"),
+                contents: bytemuck::cast_slice(&kernel),
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
         });
+        // (Buffers and pipelines are shared handles: cloning them copies no GPU data.)
+        let kernel_buffer = own_kernel.unwrap_or_else(|| self.zero_kernel.clone());
+        let pipes = self
+            .filter_pipes
+            .get(device, &self.filter_layout, kind, passes)
+            .clone();
+        if matches!(filter, Filter::StickerOutline(_)) {
+            let size = self.size;
+            self.sticker.prepare(device, size);
+        }
         let temp = (passes >= 2).then(|| self.acquire(device));
         let temp2 = (passes >= 3).then(|| self.acquire(device));
         let backdrop_view = backdrop.create_view(&Default::default());
@@ -3062,17 +3973,36 @@ impl Compositor {
             })
         };
 
-        if let Some(tv) = &temp_view {
+        if let (Filter::Fx(fx), Some(tv)) = (filter, &temp_view)
+            && fx.kind == nvp_core::FxKind::Particles
+        {
+            let canvas = self.detail_ctx.as_ref().map_or(self.size, |d| d.canvas);
+            let (size, encoded) = (self.size, self.encoded);
+            self.particles
+                .draw(device, encoder, tv, fx, canvas, size, encoded);
+        } else if let (Filter::StickerOutline(s), Some(tv)) = (filter, &temp_view) {
+            self.sticker.field(
+                device,
+                encoder,
+                &backdrop_view,
+                aux_view,
+                tv,
+                self.size,
+                s,
+                scale,
+                aux.is_some(),
+            );
+        } else if let Some(tv) = &temp_view {
             let first = bind_group("filter h", &dummy_view);
             let mut pass = begin_pass(encoder, tv, "filter h");
-            pass.set_pipeline(&self.filter_h);
+            pass.set_pipeline(pipes.h.as_ref().unwrap_or(&pipes.last));
             pass.set_bind_group(0, &first, &[]);
             pass.draw(0..3, 0..1);
         }
         if let (Some(t1), Some(t2)) = (&temp_view, &temp2_view) {
             let middle = bind_group("filter mid", t1);
             let mut pass = begin_pass(encoder, t2, "filter mid");
-            pass.set_pipeline(&self.filter_mid);
+            pass.set_pipeline(pipes.mid.as_ref().unwrap_or(&pipes.last));
             pass.set_bind_group(0, &middle, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -3081,13 +4011,14 @@ impl Compositor {
         let out_view = out.create_view(&Default::default());
         {
             let mut pass = begin_pass(encoder, &out_view, "filter final");
-            pass.set_pipeline(&self.filter_final);
+            pass.set_pipeline(&pipes.last);
             pass.set_bind_group(0, &second, &[]);
             pass.draw(0..3, 0..1);
         }
         for t in [temp, temp2].into_iter().flatten() {
             self.pool.push(t);
         }
+        self.sticker.release_if_big();
     }
 
     /// Applies an adjustment layer to `backdrop`, writing the result to `out`.
@@ -3435,6 +4366,13 @@ fn read_texture(
     }
 }
 
+/// Whether layer `id` shows a puppet's bent mesh (drawn by the mesh pass, see `puppet.rs`).
+fn is_puppet(doc: &Document, id: LayerId) -> bool {
+    doc.layer(id)
+        .and_then(|l| l.warp.as_ref())
+        .is_some_and(|w| w.is_triangles())
+}
+
 /// A rectangle of the canvas in pixels: x, y, width, height.
 pub type Region = (u32, u32, u32, u32);
 
@@ -3452,6 +4390,30 @@ pub(crate) fn begin_pass<'e>(
             resolve_target: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// Like `begin_pass`, but the target keeps what it holds (for a pass drawn over a part of it).
+fn begin_pass_keeping<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    label: &str,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
                 store: wgpu::StoreOp::Store,
             },
         })],
@@ -3620,5 +4582,171 @@ mod trim_tests {
         // Never fewer than the minimum, also for absurd sizes.
         assert_eq!(idle_textures_kept((30000, 30000)), KEEP_WORK_TEXTURES);
         assert!(idle_textures_kept((0, 0)) >= KEEP_WORK_TEXTURES);
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::*;
+
+    /// Whether the blend shader's lookup at target pixel `p` can read a texel of the picture
+    /// (the shader's `layer_pos` and bilinear or nearest lookup, done in f64).
+    fn shader_touches(p: (i64, i64), pl: Placement, k: f32, inv: Transform, nearest: bool) -> bool {
+        let (cx, cy) = (p.0 as f64 + 0.5, p.1 as f64 + 0.5);
+        let sx = f64::from(inv.a) * cx + f64::from(inv.c) * cy + f64::from(inv.tx) - 0.5;
+        let sy = f64::from(inv.b) * cx + f64::from(inv.d) * cy + f64::from(inv.ty) - 0.5;
+        let k = f64::from(k);
+        let (ssx, ssy) = ((sx + 0.5) * k - 0.5, (sy + 0.5) * k - 0.5);
+        let inside = |tx: i64, ty: i64| {
+            tx >= i64::from(pl.origin.0)
+                && ty >= i64::from(pl.origin.1)
+                && tx < i64::from(pl.origin.0) + i64::from(pl.size.0)
+                && ty < i64::from(pl.origin.1) + i64::from(pl.size.1)
+        };
+        if nearest {
+            return inside((ssx + 0.5).floor() as i64, (ssy + 0.5).floor() as i64);
+        }
+        let (x0, y0) = (ssx.floor() as i64, ssy.floor() as i64);
+        inside(x0, y0) || inside(x0 + 1, y0) || inside(x0, y0 + 1) || inside(x0 + 1, y0 + 1)
+    }
+
+    fn contains(r: Reach, p: (i64, i64)) -> bool {
+        match r {
+            Reach::Nothing => false,
+            Reach::Rect(x, y, w, h) => {
+                p.0 >= i64::from(x)
+                    && p.1 >= i64::from(y)
+                    && p.0 < i64::from(x) + i64::from(w)
+                    && p.1 < i64::from(y) + i64::from(h)
+            }
+        }
+    }
+
+    /// Every target pixel at which the shader can read the picture lies in the reach, for moves,
+    /// turns, scales, mirrors and reduced copies; and the reach is not much bigger than needed.
+    #[test]
+    fn the_reach_holds_every_pixel_the_shader_can_draw() {
+        let target = (160u32, 120u32);
+        let mut seed = 0x9e37_79b9_u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 10_000) as f32 / 10_000.0
+        };
+        let mut drawn_total = 0usize;
+        for case in 0..200 {
+            // Every fourth picture small and much magnified (a texel 2..8 target pixels wide),
+            // where a reach off by a texel shows; the others 0.3..2 target pixels per texel.
+            let big = case % 4 == 3;
+            let (o, n) = if big { (5.0, 12.0) } else { (30.0, 50.0) };
+            let pl = Placement {
+                origin: ((rnd() * o) as i32, (rnd() * o) as i32),
+                size: (1 + (rnd() * n) as i32, 1 + (rnd() * n) as i32),
+            };
+            let k = [1.0, 0.5, 0.25][case % 3];
+            let s = if big {
+                (2.0 + rnd() * 6.0) * k
+            } else {
+                (0.3 + rnd() * 1.7) * k
+            };
+            let flip = if case % 5 == 0 { -1.0 } else { 1.0 };
+            let to_target = Transform::scale_about(s * flip, s * (0.6 + rnd()), (0.0, 0.0))
+                .then(Transform::rotate_about(rnd() * 360.0, (0.0, 0.0)))
+                .then(Transform::translate(
+                    rnd() * 240.0 - 60.0,
+                    rnd() * 200.0 - 50.0,
+                ));
+            let inv = to_target.inverse().unwrap();
+            let reach = layer_reach(pl, k, Some(inv), true, target);
+            let mut drawn = 0usize;
+            let (mut bx0, mut by0, mut bx1, mut by1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+            // Off the target too, for the box of the whole picture.
+            let (tw, th) = (i64::from(target.0), i64::from(target.1));
+            for y in -400..th + 400 {
+                for x in -400..tw + 400 {
+                    for nearest in [false, true] {
+                        if shader_touches((x, y), pl, k, inv, nearest) {
+                            let on = x >= 0 && y >= 0 && x < tw && y < th;
+                            assert!(
+                                !on || contains(reach, (x, y)),
+                                "case {case}: pixel ({x}, {y}) drawn outside {reach:?}"
+                            );
+                            drawn += usize::from(on);
+                            (bx0, by0) = (bx0.min(x), by0.min(y));
+                            (bx1, by1) = (bx1.max(x + 1), by1.max(y + 1));
+                        }
+                    }
+                }
+            }
+            drawn_total += drawn;
+            if drawn == 0 {
+                continue;
+            }
+            let (bx0, by0, bx1, by1) = (bx0.max(0), by0.max(0), bx1.min(tw), by1.min(th));
+            // Not much bigger than the box of what is drawn: at most about a texel (as large as
+            // it shows on the target) and the rounding pixels on each side.
+            if let Reach::Rect(x, y, w, h) = reach {
+                let texel = (1.6 * s / k * 1.5).ceil() as i64 + 4;
+                let (x, y, w, h) = (i64::from(x), i64::from(y), i64::from(w), i64::from(h));
+                assert!(
+                    bx0 - x <= texel
+                        && by0 - y <= texel
+                        && x + w - bx1 <= texel
+                        && y + h - by1 <= texel,
+                    "case {case}: {reach:?} for drawn box {bx0} {by0} {bx1} {by1}"
+                );
+            }
+        }
+        assert!(drawn_total > 0);
+    }
+
+    #[test]
+    fn untransformed_pictures_reach_their_own_rectangle_cut_to_the_target() {
+        let t = (100, 80);
+        let pl = |x, y, w, h| Placement {
+            origin: (x, y),
+            size: (w, h),
+        };
+        assert_eq!(
+            layer_reach(pl(10, 20, 30, 5), 1.0, None, false, t),
+            Reach::Rect(10, 20, 30, 5)
+        );
+        assert_eq!(
+            layer_reach(pl(-10, -20, 30, 25), 1.0, None, false, t),
+            Reach::Rect(0, 0, 20, 5)
+        );
+        assert_eq!(
+            layer_reach(pl(90, 70, 30, 25), 1.0, None, false, t),
+            Reach::Rect(90, 70, 10, 10)
+        );
+        assert_eq!(
+            layer_reach(pl(100, 0, 5, 5), 1.0, None, false, t),
+            Reach::Nothing
+        );
+        assert_eq!(
+            layer_reach(pl(-5, 0, 5, 5), 1.0, None, false, t),
+            Reach::Nothing
+        );
+        assert_eq!(
+            layer_reach(pl(0, 0, 0, 5), 1.0, None, false, t),
+            Reach::Nothing
+        );
+        // A collapsed layer's far-away placement.
+        assert_eq!(
+            layer_reach(pl(i32::MAX / 2, 0, 50, 50), 1.0, None, false, t),
+            Reach::Nothing
+        );
+        // A picture sampled through a transform that cannot be followed: everything.
+        assert_eq!(
+            layer_reach(pl(0, 0, 5, 5), 1.0, None, true, t),
+            Reach::Rect(0, 0, 100, 80)
+        );
+        // Far off the target through a huge move: nothing, and no overflow.
+        let far = Transform::translate(1.0e12, 3.0).inverse().unwrap();
+        assert_eq!(
+            layer_reach(pl(0, 0, 5, 5), 1.0, Some(far), true, t),
+            Reach::Nothing
+        );
     }
 }

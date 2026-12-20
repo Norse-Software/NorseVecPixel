@@ -1,0 +1,20 @@
+[package]
+name = "oxideav-prores"
+version = "0.1.1"
+edition = "2021"
+rust-version = "1.80"
+authors = ["Mark Karpeles"]
+description = "Pure-Rust Apple ProRes codec (SMPTE RDD 36). Vendored from crates.io 0.1.1 (MIT) with one fix, see VENDORED.md"
+license = "MIT"
+repository = "https://github.com/OxideAV/oxideav-prores"
+publish = false
+
+[lib]
+name = "oxideav_prores"
+path = "src/lib.rs"
+
+[dependencies]
+oxideav-core = "=0.1.42"
+
+# Its own workspace: kept out of the program's workspace (lints, rustfmt) wherever it is checked out.
+[workspace]

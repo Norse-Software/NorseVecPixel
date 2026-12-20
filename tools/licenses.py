@@ -19,6 +19,9 @@ ALLOWED = {
     "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
     "ISC", "Zlib", "Unicode-3.0", "Unlicense", "0BSD", "BSL-1.0", "CC0-1.0",
     "CDLA-Permissive-2.0", "OFL-1.1", "Ubuntu-font-1.0",
+    # University of Illinois/NCSA (permissive, BSD-like): libfuzzer-sys, which rav1e (AVIF
+    # export) lists only for fuzzing builds; it is never compiled into the program.
+    "NCSA",
 }
 
 # Crates whose licence text of the GNU family is reproduced on purpose, with the reason. Anything
@@ -153,8 +156,13 @@ def build_notices(packages, problems):
 DATA_NOTICES = [
     ("crates/nvp-text/data/hyph/LICENSES.txt", "Hyphenation patterns (hyph-utf8, crates/nvp-text/data/hyph)"),
     ("assets/fonts/OFL.txt", "Noto Sans, the interface font (assets/fonts, SIL Open Font License 1.1)"),
+    ("assets/fonts/OFL-Anton.txt", "Anton, a display font for captions (assets/fonts/Anton-Regular.ttf, unmodified; Copyright 2020 The Anton Project Authors; SIL Open Font License 1.1)"),
+    ("assets/fonts/OFL-Oswald.txt", "Oswald, a display font for captions (assets/fonts/Oswald-Variable.ttf, unmodified; Copyright 2016 The Oswald Project Authors; SIL Open Font License 1.1)"),
+    ("assets/fonts/OFL-BebasNeue.txt", "Bebas Neue, a display font for captions (assets/fonts/BebasNeue-Regular.ttf, unmodified; the font file says Copyright 2019 The Bebas Neue Project Authors, the licence file says Copyright 2010 Dharma Type; SIL Open Font License 1.1)"),
+    ("assets/fonts/OFL-ComicNeue.txt", "Comic Neue, a font for comic captions (assets/fonts/ComicNeue-Regular.ttf and ComicNeue-Bold.ttf, unmodified; Copyright 2014 The Comic Neue Project Authors; SIL Open Font License 1.1)"),
     ("crates/nvp-guard/LICENSE-MIT", "Norse RustGuard (trimmed copy as crates/nvp-guard; MIT OR Apache-2.0, used under MIT)"),
     ("crates/norse-textrender/LICENSE-MIT", "Norse TextRender (crates/norse-textrender; MIT OR Apache-2.0, used under MIT)"),
+    ("crates/nvp-io/data/STANDARD_PDF_FONTS_LICENSE.txt", "Substitute outlines of the standard PDF fonts (hayro-font assets; BSD-3-Clause)"),
     ("crates/norse-textrender/NOTICE", "Norse TextRender: where its code and data come from (crates/norse-textrender/NOTICE)"),
 ]
 

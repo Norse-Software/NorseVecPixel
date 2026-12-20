@@ -59,6 +59,7 @@ pub(crate) fn shape_of(paths: Vec<SubPath>) -> VectorData {
         global_fill: None,
         global_stroke: None,
         overprint: false,
+        repeater: None,
     }
 }
 

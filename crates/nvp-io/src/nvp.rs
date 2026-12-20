@@ -26,6 +26,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::IoError;
 
+mod anim;
+mod rig;
 mod smart;
 mod typo;
 
@@ -86,6 +88,22 @@ struct LayerRec {
     /// Blend ranges: this layer's four numbers, then the layer below's four.
     #[serde(default)]
     blend_if: Option<[f32; 8]>,
+    /// Track matte (`MatteMode::code`); older files and most layers have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    matte: Option<u8>,
+    /// Animated mask recipe; older files and most layers have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mask_shape: Option<MaskShapeRec>,
+    /// 3D switch and settings, motion-blur switch, camera or light; older files and plain 2D
+    /// layers have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    space: Option<SpaceRec>,
+    /// Puppet pins (see `nvp/rig.rs`); older files and most layers have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    puppet: Option<rig::PuppetRec>,
+    /// Bone record of a group; older files and most layers have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bone: Option<rig::BoneRec>,
     #[serde(default)]
     mask: Option<MaskRec>,
     /// Adjustment layers: what they do.
@@ -339,6 +357,12 @@ struct ColourRec {
     /// The blend space (`BlendSpace::code`); absent in older files = linear light.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blend: Option<String>,
+    /// The scene working space (`WorkingSpace::code`); absent = sRGB linear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    working: Option<String>,
+    /// The view transform: word (`ViewTransform::code`), exposure, gamma; absent = Standard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    view: Option<(String, f32, f32)>,
 }
 
 impl ColourRec {
@@ -352,6 +376,15 @@ impl ColourRec {
             cmyk_name: c.cmyk.as_ref().map(|p| p.name.clone()),
             proof_name: c.proof.as_ref().map(|p| p.name.clone()),
             blend: (c.blend != nvp_core::BlendSpace::Linear).then(|| c.blend.code().to_string()),
+            working: (c.scene.working != nvp_core::WorkingSpace::default())
+                .then(|| c.scene.working.code().to_string()),
+            view: (c.scene.view != nvp_core::ViewSettings::default()).then(|| {
+                (
+                    c.scene.view.transform.code().to_string(),
+                    c.scene.view.exposure,
+                    c.scene.view.gamma,
+                )
+            }),
         })
     }
 
@@ -379,6 +412,26 @@ impl ColourRec {
                 .as_deref()
                 .and_then(nvp_core::BlendSpace::from_code)
                 .unwrap_or_default(),
+            // Unknown words (a newer program's spaces) fall back to the defaults; numbers are
+            // brought into range.
+            scene: nvp_core::SceneSetup {
+                working: self
+                    .working
+                    .as_deref()
+                    .and_then(nvp_core::WorkingSpace::from_code)
+                    .unwrap_or_default(),
+                view: self
+                    .view
+                    .as_ref()
+                    .map_or_else(Default::default, |(t, e, g)| {
+                        nvp_core::ViewSettings {
+                            transform: nvp_core::ViewTransform::from_code(t).unwrap_or_default(),
+                            exposure: *e,
+                            gamma: *g,
+                        }
+                        .tamed()
+                    }),
+            },
         }
     }
 }
@@ -512,6 +565,12 @@ impl LayerWarpRec {
                 src: w.src,
                 corners: None,
                 mesh: Some((*cols, *rows, flat(points))),
+            },
+            // Never written (worked out from the puppet); an empty record reads back as none.
+            WarpKind::Triangles { .. } => Self {
+                src: w.src,
+                corners: None,
+                mesh: None,
             },
         }
     }
@@ -786,10 +845,239 @@ struct StrokeRec {
     /// Alignment, arrowheads and width profile; older files and plain strokes have none.
     #[serde(default)]
     opts: Option<StrokeOptsRec>,
+    /// Trim paths: start, end, offset; older files and whole strokes have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trim: Option<(f32, f32, f32)>,
 }
 
 fn offset_is_zero(v: &f32) -> bool {
     *v == 0.0
+}
+
+/// A layer's space settings (`nvp_core::LayerSpace`).
+#[derive(Serialize, Deserialize)]
+struct SpaceRec {
+    #[serde(default)]
+    three_d: bool,
+    #[serde(default)]
+    motion_blur: bool,
+    #[serde(default)]
+    z: f32,
+    #[serde(default)]
+    x_rotation: f32,
+    #[serde(default)]
+    y_rotation: f32,
+    #[serde(default)]
+    orientation: [f32; 3],
+    #[serde(default)]
+    anchor_z: f32,
+    #[serde(default = "yes")]
+    lit: bool,
+    /// Zoom, point of interest (none = one-node), depth of field, focus distance, aperture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    camera: Option<CameraRec>,
+    /// Kind word, colour, intensity, target, cone angle, cone feather.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    light: Option<LightRec>,
+}
+
+/// A camera in a `.nvp`: zoom, point of interest, depth of field, focus, aperture.
+type CameraRec = (f32, Option<[f32; 3]>, bool, f32, f32);
+/// A light in a `.nvp`: kind word, colour, intensity, target, cone, feather.
+type LightRec = (String, [f32; 3], f32, [f32; 3], f32, f32);
+
+impl SpaceRec {
+    fn of(s: &nvp_core::LayerSpace) -> SpaceRec {
+        SpaceRec {
+            three_d: s.three_d,
+            motion_blur: s.motion_blur,
+            z: s.z,
+            x_rotation: s.x_rotation,
+            y_rotation: s.y_rotation,
+            orientation: s.orientation,
+            anchor_z: s.anchor_z,
+            lit: s.lit,
+            camera: s
+                .camera
+                .map(|c| (c.zoom, c.target, c.dof, c.focus, c.aperture)),
+            light: s.light.map(|l| {
+                (
+                    l.kind.code().to_string(),
+                    l.colour,
+                    l.intensity,
+                    l.target,
+                    l.cone,
+                    l.feather,
+                )
+            }),
+        }
+    }
+
+    /// The settings made safe; `None` when nothing is switched on or the layer cannot hold
+    /// them (a camera or a light must be a group, a 3D layer must not be one).
+    fn to_space(&self, kind: LayerKind) -> Option<Box<nvp_core::LayerSpace>> {
+        let group = kind == LayerKind::Group;
+        let s = nvp_core::LayerSpace {
+            three_d: self.three_d && !group,
+            motion_blur: self.motion_blur && !group,
+            z: self.z,
+            x_rotation: self.x_rotation,
+            y_rotation: self.y_rotation,
+            orientation: self.orientation,
+            anchor_z: self.anchor_z,
+            lit: self.lit,
+            camera: self
+                .camera
+                .filter(|_| group)
+                .map(|(zoom, target, dof, focus, aperture)| nvp_core::Camera {
+                    zoom,
+                    target,
+                    dof,
+                    focus,
+                    aperture,
+                }),
+            light: self.light.as_ref().filter(|_| group).and_then(
+                |(k, colour, intensity, target, cone, feather)| {
+                    Some(nvp_core::Light {
+                        kind: nvp_core::LightKind::from_code(k)?,
+                        colour: *colour,
+                        intensity: *intensity,
+                        target: *target,
+                        cone: *cone,
+                        feather: *feather,
+                    })
+                },
+            ),
+            ..Default::default()
+        }
+        .cleaned();
+        let s = if s.camera.is_some() {
+            nvp_core::LayerSpace { light: None, ..s }
+        } else {
+            s
+        };
+        (!s.is_plain()).then(|| Box::new(s))
+    }
+}
+
+/// An animated mask: paths, expansion, feather, opacity, inverted.
+#[derive(Serialize, Deserialize)]
+struct MaskShapeRec {
+    paths: Vec<(bool, Vec<NodeRec>)>,
+    expansion: f32,
+    feather: f32,
+    opacity: f32,
+    invert: bool,
+}
+
+fn paths_rec(paths: &[nvp_core::SubPath]) -> Vec<(bool, Vec<NodeRec>)> {
+    paths
+        .iter()
+        .map(|p| {
+            (
+                p.closed,
+                p.nodes
+                    .iter()
+                    .map(|n| (n.x, n.y, n.h_in, n.h_out))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn paths_of(rec: &[(bool, Vec<NodeRec>)]) -> Vec<nvp_core::SubPath> {
+    rec.iter()
+        .take(nvp_core::MAX_SUBPATHS)
+        .map(|(closed, nodes)| nvp_core::SubPath {
+            closed: *closed,
+            nodes: nodes
+                .iter()
+                .take(nvp_core::MAX_NODES)
+                .map(|&(x, y, h_in, h_out)| nvp_core::Node {
+                    x,
+                    y,
+                    h_in,
+                    h_out,
+                    hide_edge: false,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+impl MaskShapeRec {
+    fn of(m: &nvp_core::MaskShape) -> Self {
+        MaskShapeRec {
+            paths: paths_rec(&m.paths),
+            expansion: m.expansion,
+            feather: m.feather,
+            opacity: m.opacity,
+            invert: m.invert,
+        }
+    }
+
+    fn to_shape(&self) -> nvp_core::MaskShape {
+        nvp_core::MaskShape {
+            paths: paths_of(&self.paths),
+            expansion: self.expansion,
+            feather: self.feather,
+            opacity: self.opacity,
+            invert: self.invert,
+        }
+        .cleaned()
+    }
+}
+
+/// A text animator: start, end, offset, shape, units, position, scale, rotation, opacity,
+/// colour, tracking, blur.
+type AnimatorRec = (
+    f32,
+    f32,
+    f32,
+    u8,
+    u8,
+    [f32; 2],
+    f32,
+    f32,
+    f32,
+    [f32; 4],
+    f32,
+    f32,
+);
+
+fn animator_rec(a: &nvp_core::TextAnimator) -> AnimatorRec {
+    (
+        a.start,
+        a.end,
+        a.offset,
+        a.shape.code(),
+        a.units.code(),
+        a.position,
+        a.scale,
+        a.rotation,
+        a.opacity,
+        a.colour,
+        a.tracking,
+        a.blur,
+    )
+}
+
+fn animator_of(r: &AnimatorRec) -> nvp_core::TextAnimator {
+    nvp_core::TextAnimator {
+        start: r.0,
+        end: r.1,
+        offset: r.2,
+        shape: nvp_core::SelShape::from_code(r.3),
+        units: nvp_core::SelUnits::from_code(r.4),
+        position: r.5,
+        scale: r.6,
+        rotation: r.7,
+        opacity: r.8,
+        colour: r.9,
+        tracking: r.10,
+        blur: r.11,
+    }
+    .cleaned()
 }
 
 /// Arrowhead: (shape index into `ArrowShape::ALL`, scale, 0 tip / 1 base).
@@ -847,6 +1135,7 @@ impl StrokeOptsRec {
                 .as_ref()
                 .map(|p| nvp_core::WidthProfile { points: p.clone() }),
             dash_offset: 0.0,
+            trim: None,
         }
     }
 }
@@ -955,6 +1244,9 @@ struct VectorRec {
     /// shapes have none (and write none). Entries that name no segment are ignored on load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hidden_edges: Vec<(u32, u32)>,
+    /// Repeater: copies, offset x, offset y, rotation, scale; older files have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repeater: Option<(f32, f32, f32, f32, f32)>,
 }
 
 impl PaintRec {
@@ -1058,6 +1350,9 @@ impl VectorRec {
             global_fill: v.global_fill,
             global_stroke: v.global_stroke,
             overprint: v.overprint,
+            repeater: v
+                .repeater
+                .map(|r| (r.copies, r.offset.0, r.offset.1, r.rotation, r.scale)),
             hidden_edges: v
                 .paths
                 .iter()
@@ -1105,6 +1400,12 @@ impl VectorRec {
             global_fill: self.global_fill,
             global_stroke: self.global_stroke,
             overprint: self.overprint,
+            repeater: self.repeater.map(|(c, x, y, r, s)| nvp_core::Repeater {
+                copies: c,
+                offset: (x, y),
+                rotation: r,
+                scale: s,
+            }),
             stroke: self.stroke.as_ref().map(StrokeRec::to_style),
             fill_rule: if self.fill_rule == 1 {
                 nvp_core::FillRule::EvenOdd
@@ -1197,6 +1498,7 @@ impl StrokeRec {
             dash_offset: s.opts.dash_offset,
             brush: s.brush.as_ref().map(BrushRec::of),
             opts: StrokeOptsRec::of(&s.opts),
+            trim: s.opts.trim.map(|t| (t.start, t.end, t.offset)),
         }
     }
 
@@ -1219,6 +1521,9 @@ impl StrokeRec {
             brush: self.brush.as_ref().map(BrushRec::to_brush),
             opts: nvp_core::StrokeOpts {
                 dash_offset: self.dash_offset,
+                trim: self
+                    .trim
+                    .map(|(start, end, offset)| nvp_core::Trim { start, end, offset }),
                 ..self
                     .opts
                     .as_ref()
@@ -1251,6 +1556,9 @@ struct CellRec {
     valign: String,
     row_span: u16,
     col_span: u16,
+    /// Formula the cell shows the value of; older files have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    formula: Option<String>,
 }
 
 impl TableRec {
@@ -1272,6 +1580,7 @@ impl TableRec {
                     .into(),
                     row_span: c.row_span,
                     col_span: c.col_span,
+                    formula: c.formula.clone(),
                 })
                 .collect(),
             border_width: t.border_width,
@@ -1301,6 +1610,7 @@ impl TableRec {
                     row_span: c.row_span,
                     col_span: c.col_span,
                     merged_into: None,
+                    formula: c.formula.clone(),
                 })
                 .collect(),
             border_width: self.border_width,
@@ -1404,6 +1714,10 @@ struct FrameRec {
     /// Text in a shape: the layer it came from and the polygons.
     #[serde(default)]
     shape: Option<ShapeRec>,
+    /// Fit the text to the frame: smallest size, largest size, most lines (0 = any), outline
+    /// as a share of the drawn size. Absent in older files (no fit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fit: Option<(f32, f32, u32, Option<f32>)>,
 }
 
 /// A text shape: the layer it came from and its polygons.
@@ -1440,6 +1754,9 @@ impl FrameRec {
                 .shape
                 .as_ref()
                 .map(|s| (s.layer.map(|l| l.0), s.polygons.clone())),
+            fit: f
+                .fit
+                .map(|t| (t.min_size, t.max_size, t.max_lines, t.outline_ratio)),
         }
     }
 
@@ -1468,6 +1785,14 @@ impl FrameRec {
                     layer: layer.map(nvp_core::LayerId),
                     polygons: polygons.clone(),
                 }),
+            fit: self.fit.map(
+                |(min_size, max_size, max_lines, outline_ratio)| nvp_core::TextFit {
+                    min_size,
+                    max_size,
+                    max_lines,
+                    outline_ratio,
+                },
+            ),
         };
         f.sanitize();
         f
@@ -1540,6 +1865,9 @@ struct TextRec {
     /// Text on a path.
     #[serde(default)]
     path: Option<TextPathRec>,
+    /// Text animators; older files and most texts have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    animators: Vec<AnimatorRec>,
 }
 
 /// The path a text runs along (see `nvp_core::TextPathSpec`).
@@ -1703,6 +2031,7 @@ impl TextRec {
             lang: (t.lang != nvp_core::Lang::EnUs).then(|| t.lang.code().to_string()),
             hyphen: typo::hyphen_rec(&t.hyphen),
             para_typo: t.paras.iter().map(|p| typo::TypoRec::of(&p.typo)).collect(),
+            animators: t.animators.iter().map(animator_rec).collect(),
             path: t.path.as_ref().map(|p| TextPathRec {
                 layer: p.layer.map(|l| l.0),
                 points: p.points.clone(),
@@ -1769,6 +2098,12 @@ impl TextRec {
                 .and_then(nvp_core::Lang::from_code)
                 .unwrap_or_default(),
             hyphen: typo::hyphen_from(&self.hyphen),
+            animators: self
+                .animators
+                .iter()
+                .take(nvp_core::textanim::MAX_ANIMATORS)
+                .map(animator_of)
+                .collect(),
             path: self.path.as_ref().map(|p| nvp_core::TextPathSpec {
                 layer: p.layer.map(nvp_core::LayerId),
                 points: p.points.clone(),
@@ -1993,6 +2328,23 @@ struct StyleRec {
 struct StylesRec {
     chars: Vec<StyleRec>,
     paras: Vec<StyleRec>,
+    /// Table styles; older files have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tables: Vec<TableStyleRec>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TableStyleRec {
+    id: u32,
+    name: String,
+    border_width: f32,
+    border_color: [u8; 4],
+    padding: f32,
+    header_rows: u16,
+    header_fill: Option<[u8; 4]>,
+    band_fill: Option<[u8; 4]>,
+    header_text: LookRec,
+    body_text: LookRec,
 }
 
 impl StylesRec {
@@ -2035,6 +2387,22 @@ impl StylesRec {
                         list: s.format.list.map(|l| (l.kind.code(), l.level)),
                         typo: typo::TypoRec::of(&s.format.typo),
                     }),
+                })
+                .collect(),
+            tables: sheet
+                .tables
+                .iter()
+                .map(|s| TableStyleRec {
+                    id: s.id,
+                    name: s.name.clone(),
+                    border_width: s.border_width,
+                    border_color: s.border_color,
+                    padding: s.padding,
+                    header_rows: s.header_rows,
+                    header_fill: s.header_fill,
+                    band_fill: s.band_fill,
+                    header_text: LookRec::of(&s.header_text),
+                    body_text: LookRec::of(&s.body_text),
                 })
                 .collect(),
         }
@@ -2095,6 +2463,23 @@ impl StylesRec {
                             .unwrap_or_default(),
                     },
                 }
+            })
+            .collect();
+        sheet.tables = self
+            .tables
+            .iter()
+            .take(nvp_core::MAX_STYLES)
+            .map(|s| nvp_core::TableStyle {
+                id: s.id,
+                name: s.name.clone(),
+                border_width: s.border_width,
+                border_color: s.border_color,
+                padding: s.padding,
+                header_rows: s.header_rows,
+                header_fill: s.header_fill,
+                band_fill: s.band_fill,
+                header_text: s.header_text.to_look(),
+                body_text: s.body_text.to_look(),
             })
             .collect();
         sheet
@@ -2282,9 +2667,16 @@ struct DocRec {
     /// Title and author. Older files have none.
     #[serde(default)]
     info: Option<(String, String)>,
+    /// Document variables (`{var:Name}`). Older files have none.
+    #[serde(default)]
+    variables: Vec<(String, String)>,
     /// Snapshots: id, name, time taken. Each is an archive in `snapshots/<id>.nvp`.
     #[serde(default)]
     snapshots: Vec<(u32, String, u64)>,
+    /// Animation (tracks, time settings). Still documents and older files have none; older
+    /// programs ignore it and show the frame the fields were saved at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anim: Option<anim::AnimRec>,
 }
 
 const KINDS: [(&str, LayerKind); 10] = [
@@ -2328,9 +2720,43 @@ pub fn save(path: &Path, doc: &Document) -> Result<(), IoError> {
     nvp_core::atomicfile::write_with(path, |file| write_to(file, doc, true))
 }
 
+/// Like `save`, with extra entries in the archive (names that are not the program's own, such
+/// as a meme template's `meme.json`). Readers that do not know an entry ignore it.
+pub fn save_with(path: &Path, doc: &Document, extra: &[(&str, &[u8])]) -> Result<(), IoError> {
+    nvp_core::atomicfile::write_with(path, |file| write_to_with(file, doc, true, extra))
+}
+
+/// The bytes of a `.nvp` file of `doc` with extra entries (see `save_with`).
+pub fn to_bytes_with(doc: &Document, extra: &[(&str, &[u8])]) -> Result<Vec<u8>, IoError> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    write_to_with(&mut out, doc, true, extra)?;
+    Ok(out.into_inner())
+}
+
+/// Reads a `.nvp` file held in memory.
+pub fn load_bytes(bytes: &[u8]) -> Result<Document, IoError> {
+    load_from(std::io::Cursor::new(bytes), true)
+}
+
+/// Reads one extra entry (see `save_with`) of the archive in `source`; `None` when there is no
+/// such entry, it is larger than `max` bytes or the archive cannot be read.
+pub fn read_extra<R: Read + Seek>(source: R, name: &str, max: u64) -> Option<Vec<u8>> {
+    let mut zip = ZipArchive::new(source).ok()?;
+    read_entry(&mut zip, name, max, &Budget::new(max)).ok()
+}
+
 /// Writes the archive to `out`. Snapshots go in as archives of their own (`nested` is false for
 /// those, so they hold no snapshots).
 fn write_to<W: Write + Seek>(out: W, doc: &Document, with_snapshots: bool) -> Result<(), IoError> {
+    write_to_with(out, doc, with_snapshots, &[])
+}
+
+fn write_to_with<W: Write + Seek>(
+    out: W,
+    doc: &Document,
+    with_snapshots: bool,
+    extra: &[(&str, &[u8])],
+) -> Result<(), IoError> {
     let mut zip = ZipWriter::new(out);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
 
@@ -2363,6 +2789,15 @@ fn write_to<W: Write + Seek>(out: W, doc: &Document, with_snapshots: bool) -> Re
                     .then(|| l.group_mode.code().to_string()),
                 link: l.link.clone(),
                 name_from_text: doc.text(l.id).map(|_| l.name_from_text),
+                matte: l.matte.map(|m| m.code()),
+                mask_shape: l.mask_shape.as_deref().map(MaskShapeRec::of),
+                space: l
+                    .space
+                    .as_deref()
+                    .filter(|s| !s.is_plain())
+                    .map(SpaceRec::of),
+                puppet: l.puppet.as_deref().map(rig::PuppetRec::of),
+                bone: l.bone.as_deref().map(rig::BoneRec::of),
                 blend_if: l.blend_if.map(|b| {
                     [
                         b.this[0], b.this[1], b.this[2], b.this[3], b.under[0], b.under[1],
@@ -2389,7 +2824,12 @@ fn write_to<W: Write + Seek>(out: W, doc: &Document, with_snapshots: bool) -> Re
                 imageframe: doc.imageframe(l.id).map(ImageFrameRec::of),
                 table: doc.table(l.id).map(TableRec::of),
                 vector: doc.vector(l.id).map(VectorRec::of),
-                warp: l.warp.as_ref().map(LayerWarpRec::of),
+                // A puppet's bent mesh is worked out again when the file is opened.
+                warp: l
+                    .warp
+                    .as_ref()
+                    .filter(|w| !w.is_triangles())
+                    .map(LayerWarpRec::of),
                 effects: l.effects.as_ref().map(EffectsRec::of),
                 adjustment: doc.adjustment(l.id).map(|a| AdjustmentRec {
                     kind: a.kind().to_string(),
@@ -2509,6 +2949,7 @@ fn write_to<W: Write + Seek>(out: W, doc: &Document, with_snapshots: bool) -> Re
         float: doc.is_float(),
         colour: ColourRec::of(doc.colour()),
         export: Some(ExportRec::of(doc.export_setup())),
+        anim: anim::AnimRec::of(doc.anim()),
         snapshots: if with_snapshots {
             doc.snapshots()
                 .iter()
@@ -2529,8 +2970,14 @@ fn write_to<W: Write + Seek>(out: W, doc: &Document, with_snapshots: bool) -> Re
             .collect(),
         instances: doc.instance_list().iter().map(|(l, s)| (l.0, *s)).collect(),
         styles: (!doc.styles().is_empty()).then(|| StylesRec::of(doc.styles())),
-        info: (*doc.info() != nvp_core::DocInfo::default())
+        info: (!doc.info().title.is_empty() || !doc.info().author.is_empty())
             .then(|| (doc.info().title.clone(), doc.info().author.clone())),
+        variables: doc
+            .info()
+            .vars
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
     };
     put(&mut zip, "document.cbor", &to_cbor(&rec)?, options)?;
 
@@ -2615,6 +3062,11 @@ fn write_to<W: Write + Seek>(out: W, doc: &Document, with_snapshots: bool) -> Re
             )?;
         }
     }
+    // Sound files of the timeline, stored as they came (they are compressed already).
+    for c in doc.anim().audio() {
+        let rec = anim::AudioRec::of(c);
+        put(&mut zip, &rec.entry(), &c.data.bytes, options)?;
+    }
     // The numbers of 3D look-up tables: little-endian f32, red fastest.
     for id in doc.walk() {
         if let Some(Adjustment::Lut3D { lut, .. }) = doc.adjustment(id) {
@@ -2668,6 +3120,27 @@ fn write_to<W: Write + Seek>(out: W, doc: &Document, with_snapshots: bool) -> Re
                 )?;
             }
         }
+    }
+    if with_snapshots && let Some(m) = doc.meme() {
+        let json = crate::memetemplate::manifest_json(m);
+        put(
+            &mut zip,
+            crate::memetemplate::ENTRY,
+            json.as_bytes(),
+            options,
+        )?;
+    }
+    if with_snapshots && let Some(m) = doc.template() {
+        let json = crate::animtemplate::manifest_json(m);
+        put(
+            &mut zip,
+            crate::animtemplate::ENTRY,
+            json.as_bytes(),
+            options,
+        )?;
+    }
+    for (name, bytes) in extra {
+        put(&mut zip, name, bytes, options)?;
     }
     zip.finish()?.flush()?;
     Ok(())
@@ -3086,6 +3559,20 @@ fn load_nested<R: Read + Seek>(
                 .link
                 .as_deref()
                 .and_then(|t| nvp_core::clean_link(t).ok().flatten()),
+            matte: l.matte.and_then(nvp_core::MatteMode::from_code),
+            mask_shape: l.mask_shape.as_ref().map(|m| Box::new(m.to_shape())),
+            space: l.space.as_ref().and_then(|s| s.to_space(kind)),
+            puppet: l
+                .puppet
+                .as_ref()
+                .filter(|_| kind == LayerKind::Pixel && l.warp.is_none())
+                .and_then(|p| p.to_puppet())
+                .map(std::sync::Arc::new),
+            bone: l
+                .bone
+                .as_ref()
+                .filter(|_| kind == LayerKind::Group)
+                .map(|b| Box::new(b.to_bone())),
             name_from_text: match (l.name_from_text, &l.text) {
                 // Later frames of a chain hold no text record of their own.
                 (Some(on), _) => on,
@@ -3516,14 +4003,61 @@ fn load_nested<R: Read + Seek>(
             .collect();
         doc.set_overrides(list);
     }
-    if let Some((title, author)) = &rec.info {
+    if rec.info.is_some() || !rec.variables.is_empty() {
+        let (title, author) = rec.info.clone().unwrap_or_default();
         doc.set_info(nvp_core::DocInfo {
-            title: title.clone(),
-            author: author.clone(),
+            title,
+            author,
+            vars: rec.variables.iter().cloned().collect(),
         });
     }
     if let Some(styles) = &rec.styles {
         doc.load_styles(styles.to_sheet());
+    }
+    if let Some(a) = &rec.anim {
+        let mut data = a.to_data();
+        // Sound clips whose file is missing or too large are left out; the document still opens.
+        let mut clips = Vec::new();
+        for c in a.audio.iter().take(nvp_core::anim::MAX_AUDIO_CLIPS) {
+            if let Ok(bytes) = read_entry(&mut zip, &c.entry(), crate::audio::MAX_FILE, budget) {
+                clips.push(c.to_clip(bytes));
+            }
+        }
+        if !clips.is_empty() {
+            data.load_audio(clips);
+        }
+        doc.load_anim(data);
+    }
+    // A meme manifest (templates and memes made from them). A damaged one is left out; the
+    // document still opens.
+    if with_snapshots
+        && let Ok(raw) = read_entry(
+            &mut zip,
+            crate::memetemplate::ENTRY,
+            crate::memetemplate::MAX_MANIFEST_BYTES,
+            budget,
+        )
+        && let Ok(mut m) = crate::memetemplate::parse_manifest(&raw)
+        && crate::memetemplate::check_against(&doc, &mut m, &mut Vec::new())
+    {
+        doc.set_meme(Some(m));
+    }
+    // An animation template manifest (see `animtemplate.rs`); a damaged one is left out.
+    if with_snapshots
+        && let Ok(raw) = read_entry(
+            &mut zip,
+            crate::animtemplate::ENTRY,
+            crate::animtemplate::MAX_MANIFEST_BYTES,
+            budget,
+        )
+        && let Ok(mut m) = crate::animtemplate::parse_manifest(&raw)
+    {
+        m.check_against(&doc, &mut Vec::new());
+        doc.set_template(Some(m));
+    }
+    // Puppets show their bent mesh (worked out, never stored).
+    if doc.has_rigs() {
+        doc.resolve_rigs();
     }
     Ok(doc)
 }
@@ -3549,6 +4083,14 @@ mod tests {
             intent: nvp_core::Intent::Saturation,
             gamut_warning: true,
             blend: nvp_core::BlendSpace::Srgb,
+            scene: nvp_core::SceneSetup {
+                working: nvp_core::WorkingSpace::AcesCg,
+                view: nvp_core::ViewSettings {
+                    transform: nvp_core::ViewTransform::Filmic,
+                    exposure: -1.5,
+                    gamma: 1.2,
+                },
+            },
         };
         d.set_colour(setup.clone());
         let path = temp("colour.nvp");
@@ -4250,6 +4792,7 @@ mod tests {
                 lang: nvp_core::Lang::Nb,
                 hyphen: nvp_core::HyphenOpts::default(),
                 path: None,
+                animators: Vec::new(),
                 index: Some(nvp_core::IndexSettings {
                     terms: vec!["cat".into(), "dog".into()],
                     letter_groups: false,
@@ -4613,6 +5156,7 @@ mod tests {
                         points: vec![(0.0, 0.2), (0.3, 3.5), (0.35, 0.0), (1.0, 1.25)],
                     }),
                     dash_offset: -2.5,
+                    trim: None,
                 },
             }),
             fill_rule: FillRule::EvenOdd,
@@ -4620,6 +5164,7 @@ mod tests {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         };
         d.replace_vector(id, Some(data)).unwrap();
         let plain = d.add_layer(None, "Plain", LayerKind::Pixel).unwrap();
@@ -4996,6 +5541,7 @@ mod tests {
         doc.set_info(nvp_core::DocInfo {
             title: "Book".into(),
             author: "Ann".into(),
+            ..Default::default()
         });
         let id = doc.add_layer(None, "Contents", LayerKind::Pixel).unwrap();
         let toc = nvp_core::TocSettings {
@@ -5141,6 +5687,7 @@ mod tests {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         };
         let a = d.add_layer(None, "tapered", LayerKind::Pixel).unwrap();
         let b = d.add_layer(None, "stamps", LayerKind::Pixel).unwrap();
@@ -5608,6 +6155,21 @@ mod tests {
         ids.push((
             doc.add_filter_layer(None, "lens flare", flare).unwrap(),
             flare,
+        ));
+        // A sticker outline with both rings, hard corners and a big width.
+        let sticker = nvp_core::Filter::StickerOutline(nvp_core::filter::StickerOutline {
+            color: [0.9, 0.8, 0.1],
+            opacity: 0.75,
+            width: 200.5,
+            color2: [0.1, 0.2, 0.3],
+            opacity2: 0.5,
+            width2: 17.0,
+            corners: 1,
+        });
+        ids.push((
+            doc.add_filter_layer(None, "sticker outline", sticker)
+                .unwrap(),
+            sticker,
         ));
         let path = temp("filters.nvp");
         save(&path, &doc).unwrap();

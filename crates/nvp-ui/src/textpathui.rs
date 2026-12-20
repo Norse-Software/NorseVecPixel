@@ -593,10 +593,7 @@ impl Ui {
             line,
             closed,
         };
-        if self
-            .persona_tools(self.persona)
-            .contains(&crate::persona::Tool::TextOnPath)
-        {
+        if self.persona_offers(self.persona, crate::persona::Tool::TextOnPath) {
             self.tool = crate::persona::Tool::TextOnPath;
         }
         self.begin_path_text(&hit)?;

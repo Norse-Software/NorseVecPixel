@@ -45,6 +45,11 @@ HEADLESS (no window, no display needed; see docs/HEADLESS.md)
                                 one JSON line per result on standard output
   norsevecpixel --render IN OUT render IN (any file the program opens) to OUT (PNG, JPEG,
                                 WebP, TIFF, SVG, PDF, PSD, OpenRaster, HDR or EXR by its extension)
+  norsevecpixel --render-queue FILE.json
+                                render the timeline exports listed in FILE (a JSON list of
+                                {\"document\": ..., \"format\": ..., \"path\": ...} jobs with
+                                the settings of video_export), one JSON line per job; the
+                                folders of the documents and outputs are allowed
 
 HEADLESS OPTIONS
   --allow-dir DIR      a folder file commands may use (repeatable; none = no file access;
@@ -53,9 +58,10 @@ HEADLESS OPTIONS
                        ai (default read,edit,view,files; read is always on)
   --allow-ai           let agents use AI services without a confirmation (adds the ai group);
                        keys come from NORSEVECPIXEL_KEY_<SERVICE> environment variables
-  --threads N          processor threads for rendering (0 = all, the default)
+  --threads N          processor threads for rendering (0 = all but two, the default)
   --font-dir DIR       also load fonts from DIR (repeatable)
-  --no-system-fonts    load only the --font-dir fonts (reproducible output)
+  --no-system-fonts    load only the --font-dir fonts and the fonts that ship
+                       with the program (reproducible output)
   --config DIR         use DIR like XDG_CONFIG_HOME: settings, presets, macros and plugins in
                        DIR/norsevecpixel/ (default: a private folder removed at exit; the
                        desktop settings are never read)
@@ -65,6 +71,8 @@ HEADLESS OPTIONS
                        NORSEVECPIXEL_JOB_TIMEOUT environment variable)
   --scale S            --render: scale the picture by S (0.01..10)
   --artboard N         --render: only artboard N (1 = the first)
+  --range A-B          --render: frames A to B of the timeline (0 = the first) as numbered
+                       PNG files OUT_00000.png ... next to OUT (A alone = one frame)
 
 OTHER
   --gpu-info           list the graphics adapters
@@ -81,12 +89,16 @@ pub enum Mode {
     Socket(PathBuf),
     /// Run the commands in a JSON file.
     Run(PathBuf),
+    /// Render the timeline exports listed in a JSON file.
+    RenderQueue(PathBuf),
     /// Convert one file.
     Render {
         input: PathBuf,
         output: PathBuf,
         scale: Option<f64>,
         artboard: Option<usize>,
+        /// Frames of the timeline (first, last) written as a PNG sequence.
+        range: Option<(i64, i64)>,
     },
     Help,
 }
@@ -136,8 +148,16 @@ impl Options {
 pub fn is_headless_flag(arg: &str) -> bool {
     matches!(
         arg,
-        "--mcp" | "--mcp-socket" | "--run" | "--render" | "--help" | "-h"
+        "--mcp" | "--mcp-socket" | "--run" | "--render" | "--render-queue" | "--help" | "-h"
     )
+}
+
+/// `A-B` or `A` (frames from 0).
+fn parse_range(v: &str) -> Option<(i64, i64)> {
+    let (a, b) = v.split_once('-').unwrap_or((v, v));
+    let a: i64 = a.trim().parse().ok()?;
+    let b: i64 = b.trim().parse().ok()?;
+    (0 <= a && a <= b && b <= 10_000_000).then_some((a, b))
 }
 
 fn parse_groups(list: &str) -> Result<u32, String> {
@@ -174,6 +194,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
     let mut groups: Option<String> = None;
     let mut scale = None;
     let mut artboard = None;
+    let mut range = None;
     let mut it = args.iter();
     let set_mode = |m: Mode, mode: &mut Option<Mode>| -> Result<(), String> {
         if mode.is_some() {
@@ -197,6 +218,10 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
                 set_mode(Mode::Socket(folder("--mcp-socket", &d)?), &mut mode)?;
             }
             "--run" => set_mode(Mode::Run(PathBuf::from(value("a JSON file")?)), &mut mode)?,
+            "--render-queue" => set_mode(
+                Mode::RenderQueue(PathBuf::from(value("a JSON file")?)),
+                &mut mode,
+            )?,
             "--render" => {
                 let input = PathBuf::from(value("an input file and an output file")?);
                 let output = PathBuf::from(value("an output file")?);
@@ -206,6 +231,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
                         output,
                         scale: None,
                         artboard: None,
+                        range: None,
                     },
                     &mut mode,
                 )?;
@@ -260,21 +286,33 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
                     .ok_or_else(|| format!("--artboard {v}: give 1 for the first artboard"))?;
                 artboard = Some(n);
             }
+            "--range" => {
+                let v = value("frames such as 0-47")?;
+                range = Some(parse_range(&v).ok_or_else(|| {
+                    format!("--range {v}: give the first and last frame such as 0-47")
+                })?);
+            }
             other => return Err(format!("unknown flag {other} (see --help)")),
         }
     }
-    let mut mode = mode.ok_or("give one of --mcp, --mcp-socket, --run, --render (see --help)")?;
+    let mut mode = mode
+        .ok_or("give one of --mcp, --mcp-socket, --run, --render, --render-queue (see --help)")?;
     match &mut mode {
         Mode::Render {
             scale: s,
             artboard: b,
+            range: r,
             ..
         } => {
+            if range.is_some() && (scale.is_some() || artboard.is_some()) {
+                return Err("--range writes whole frames: leave out --scale and --artboard".into());
+            }
             *s = scale;
             *b = artboard;
+            *r = range;
         }
-        _ if scale.is_some() || artboard.is_some() => {
-            return Err("--scale and --artboard belong to --render".into());
+        _ if scale.is_some() || artboard.is_some() || range.is_some() => {
+            return Err("--scale, --artboard and --range belong to --render".into());
         }
         _ => {}
     }
@@ -374,6 +412,8 @@ fn build_fonts(system: bool, dirs: &[PathBuf]) -> nvp_text::FontLibrary {
                 lib.add_font_data(bytes);
             }
         }
+        // The display fonts of the program are always there (templates name them).
+        lib.add_display_fonts();
         lib
     }
 }
@@ -542,41 +582,134 @@ fn step_line(index: usize, name: &str, r: &Result<crate::api::Out, crate::api::A
 /// Runs a script (a JSON array of `{"name", "args"}`; `"arguments"` is read too) through the
 /// registry, one JSON line per command on `out`. Returns the exit code: 0, or 1 when a command
 /// failed (the first failure stops the script unless `keep_going`).
+///
+/// The file may also use the script language (`crate::script`): variables, `for`, `while`,
+/// `if`, expressions in arguments, `print` (written as `{"print": ...}` lines). Calls go through
+/// the same agent dispatch as before (the `--groups` decide), each its own step.
 pub fn run_script(host: &mut Host, script: &Value, keep_going: bool, out: &mut dyn Write) -> i32 {
-    let Some(steps) = script.as_array() else {
-        let _ = writeln!(
-            out,
-            "{}",
-            json!({"ok": false, "error": "the script must be a JSON array of {\"name\", \"args\"} objects"})
-        );
-        return 1;
+    let parsed = match crate::script::Script::from_value(script) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(out, "{}", json!({"ok": false, "error": e}));
+            return 1;
+        }
     };
-    let mut code = 0;
-    for (i, step) in steps.iter().enumerate() {
-        let name = step.get("name").and_then(Value::as_str).unwrap_or("");
-        let args = step
-            .get("args")
-            .or_else(|| step.get("arguments"))
-            .cloned()
-            .filter(|a| !a.is_null())
-            .unwrap_or_else(|| json!({}));
-        let r = if name.is_empty() {
-            Err(crate::api::ApiError::new("this step has no \"name\""))
-        } else if !args.is_object() {
-            Err(crate::api::ApiError::new("\"args\" must be an object"))
-        } else {
-            host.ui.api_dispatch_wait(name, args)
-        };
-        host.settle();
-        let failed = r.is_err();
-        let _ = writeln!(out, "{}", step_line(i, name, &r));
-        let _ = out.flush();
-        if failed {
-            code = 1;
-            if !keep_going {
-                break;
+    struct RunHost<'a> {
+        host: &'a mut Host,
+        out: &'a mut dyn Write,
+        index: usize,
+    }
+    impl crate::script::Host for RunHost<'_> {
+        fn call(&mut self, name: &str, args: Value) -> Result<Value, String> {
+            let r = self.host.ui.api_dispatch_wait(name, args);
+            self.host.settle();
+            let _ = writeln!(self.out, "{}", step_line(self.index, name, &r));
+            let _ = self.out.flush();
+            self.index += 1;
+            r.map(|o| o.value).map_err(|e| e.0)
+        }
+        fn print(&mut self, line: &str) {
+            let _ = writeln!(self.out, "{}", json!({"print": line}));
+        }
+    }
+    let limits = crate::script::Limits {
+        // A headless run is the operator's own batch job: the job time limit applies, not
+        // the window's minute.
+        time: crate::api::job_timeout().unwrap_or(Duration::from_secs(u64::from(u32::MAX))),
+        ..crate::script::Limits::default()
+    };
+    let mut rh = RunHost {
+        host,
+        out,
+        index: 0,
+    };
+    let mut run = crate::script::Run::new(&parsed, limits);
+    run.keep_going = keep_going;
+    match run.resume(&mut rh, None).cloned() {
+        Some(crate::script::Outcome::Done) | None => 0,
+        Some(crate::script::Outcome::Failed(e)) => {
+            // A failure of the script itself; a failed call has written its own line.
+            if !run.failed_by_call && run.failed_calls == 0 {
+                let _ = writeln!(rh.out, "{}", json!({"ok": false, "error": e}));
+            }
+            1
+        }
+        Some(crate::script::Outcome::Stopped) => 1,
+    }
+}
+
+/// The folders `--render-queue` jobs read from and write to (made absolute; missing ones are
+/// left out, the job then fails with its own message).
+fn queue_dirs(jobs: &[Value]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for j in jobs {
+        for (key, is_dir) in [("document", false), ("path", false)] {
+            let Some(p) = j.get(key).and_then(Value::as_str) else {
+                continue;
+            };
+            let p = Path::new(p);
+            let seq = key == "path"
+                && j.get("format")
+                    .and_then(Value::as_str)
+                    .and_then(nvp_video::VideoFormat::parse)
+                    .is_some_and(nvp_video::VideoFormat::is_sequence);
+            let dir = if seq || is_dir { Some(p) } else { p.parent() };
+            if let Some(d) = dir.and_then(|d| d.canonicalize().ok())
+                && !dirs.contains(&d)
+            {
+                dirs.push(d);
             }
         }
+    }
+    dirs
+}
+
+/// `--render-queue`: for every job, `file_open` of its document (when given) and
+/// `video_export` with the job's other fields. One JSON line per job; exit code 1 when one
+/// failed (the others still run).
+pub fn render_queue(host: &mut Host, jobs: &[Value], out: &mut dyn Write) -> i32 {
+    let mut code = 0;
+    for (i, job) in jobs.iter().enumerate() {
+        let r = (|| -> Result<Value, String> {
+            let mut args = job
+                .as_object()
+                .cloned()
+                .ok_or("a job must be a JSON object")?;
+            if let Some(doc) = args.remove("document") {
+                let p = doc.as_str().ok_or("\"document\" must be a path")?;
+                let p = Path::new(p)
+                    .canonicalize()
+                    .map_err(|e| format!("{p}: {e}"))?;
+                host.ui
+                    .api_dispatch_wait("file_open", json!({"path": p.to_string_lossy()}))
+                    .map_err(|e| format!("file_open: {e}"))?;
+            }
+            if let Some(p) = args.get("path").and_then(Value::as_str) {
+                let pp = Path::new(p);
+                let abs = match (pp.parent(), pp.file_name()) {
+                    (Some(d), Some(n)) if !d.as_os_str().is_empty() && !pp.is_dir() => {
+                        d.canonicalize().map(|d| d.join(n))
+                    }
+                    _ => pp.canonicalize(),
+                }
+                .map_err(|e| format!("{p}: {e}"))?;
+                args.insert("path".into(), json!(abs.to_string_lossy()));
+            }
+            host.ui
+                .api_dispatch_wait("video_export", Value::Object(args))
+                .map(|o| o.value)
+                .map_err(|e| format!("video_export: {e}"))
+        })();
+        host.settle();
+        let line = match r {
+            Ok(v) => json!({"job": i, "ok": true, "result": v}),
+            Err(e) => {
+                code = 1;
+                json!({"job": i, "ok": false, "error": e})
+            }
+        };
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
     }
     code
 }
@@ -622,6 +755,40 @@ fn render(
     let size = call(host, "doc_get", json!({}))?["canvas"].clone();
     Ok(
         json!({"ok": true, "output": output.to_string_lossy(), "size": size, "notes": out.get("notes")}),
+    )
+}
+
+/// `--render IN OUT --range A-B`: open, then write frames A..B as `OUT-stem_NNNNN.png` next
+/// to OUT through the same command an agent calls.
+fn render_frames(
+    host: &mut Host,
+    input: &Path,
+    output: &Path,
+    (first, last): (i64, i64),
+) -> Result<Value, String> {
+    let input = input
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", input.display()))?;
+    let call = |host: &mut Host, name: &str, args: Value| -> Result<Value, String> {
+        host.ui
+            .api_dispatch_wait(name, args)
+            .map(|o| o.value)
+            .map_err(|e| format!("{name}: {e}"))
+    };
+    call(host, "file_open", json!({"path": input.to_string_lossy()}))?;
+    let dir = output.parent().unwrap_or(Path::new("."));
+    let stem = output
+        .file_stem()
+        .map_or_else(|| "frame".into(), |s| s.to_string_lossy().into_owned());
+    call(
+        host,
+        "anim_export_frames",
+        json!({
+            "folder": dir.to_string_lossy(),
+            "stem": stem,
+            "first": first,
+            "last": last,
+        }),
     )
 }
 
@@ -743,11 +910,35 @@ fn run(mut opts: Options) -> i32 {
             let mut lock = stdout.lock();
             run_script(&mut host, &script, opts.keep_going, &mut lock)
         }
+        Mode::RenderQueue(path) => {
+            let jobs = match std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("norsevecpixel --render-queue {}: {e}", path.display());
+                    return 2;
+                }
+            };
+            let jobs = jobs.get("jobs").cloned().unwrap_or(jobs);
+            let Some(list) = jobs.as_array() else {
+                eprintln!("norsevecpixel --render-queue: the file must hold a JSON list of jobs");
+                return 2;
+            };
+            opts.allow_dirs.extend(queue_dirs(list));
+            opts.groups |= Group::Read.bit() | Group::Edit.bit() | Group::Files.bit();
+            let mut host = Host::new(Ui::headless(&opts));
+            let stdout = std::io::stdout();
+            let mut lock = stdout.lock();
+            render_queue(&mut host, list, &mut lock)
+        }
         Mode::Render {
             input,
             output,
             scale,
             artboard,
+            range,
         } => {
             // The folders of the two files are allowed, nothing else is needed.
             let mut dirs = Vec::new();
@@ -774,7 +965,11 @@ fn run(mut opts: Options) -> i32 {
             opts.allow_dirs.extend(dirs);
             opts.groups = Group::Read.bit() | Group::Edit.bit() | Group::Files.bit();
             let mut host = Host::new(Ui::headless(&opts));
-            match render(&mut host, &input, &output, scale, artboard) {
+            let done = match range {
+                Some(r) => render_frames(&mut host, &input, &output, r),
+                None => render(&mut host, &input, &output, scale, artboard),
+            };
+            match done {
                 Ok(v) => {
                     println!("{v}");
                     0
@@ -837,9 +1032,26 @@ mod tests {
                 input: "a.nvp".into(),
                 output: "b.png".into(),
                 scale: Some(2.0),
-                artboard: Some(3)
+                artboard: Some(3),
+                range: None,
             }
         );
+        let o = parse(&args("--render a.nvp out/f.png --range 3-9")).unwrap();
+        assert!(matches!(
+            o.mode,
+            Mode::Render {
+                range: Some((3, 9)),
+                ..
+            }
+        ));
+        let o = parse(&args("--render a.nvp f.png --range 4")).unwrap();
+        assert!(matches!(
+            o.mode,
+            Mode::Render {
+                range: Some((4, 4)),
+                ..
+            }
+        ));
         assert_eq!(parse(&args("--help")).unwrap().mode, Mode::Help);
         for (bad, says) in [
             ("", "give one of"),
@@ -852,6 +1064,9 @@ mod tests {
             ("--mcp --keep-going", "--run"),
             ("--render a.nvp", "output"),
             ("--render a b --scale 99", "0.01"),
+            ("--render a b --range 9-3", "--range"),
+            ("--render a b --range 1-2 --scale 2", "whole frames"),
+            ("--mcp --range 1-2", "--render"),
             ("--mcp --frobnicate", "unknown flag"),
         ] {
             let e = parse(&args(bad)).unwrap_err();
@@ -971,6 +1186,128 @@ mod tests {
         assert_eq!((img.width, img.height), (100, 80));
         let e = render(&mut host, &nvp, &out, None, Some(9)).unwrap_err();
         assert!(e.contains("artboard"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--render IN OUT --range A-B`: an animation saved by one run is written as frames by
+    /// another, the same bytes as the window's frame export makes.
+    #[test]
+    fn a_render_queue_file_exports_every_job_with_its_sound_and_reports_each() {
+        let dir = std::env::temp_dir().join(format!("nvp-headless-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("seq")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let nvp = dir.join("clip.nvp");
+        let wav = dir.join("tone.wav");
+        let tone: Vec<f32> = (0..9600)
+            .map(|i| ((i / 2) as f32 * 0.06).sin() * 0.4)
+            .collect();
+        std::fs::write(&wav, nvp_io::audio::encode_wav16(&tone, 2, 48_000)).unwrap();
+        let mut host = Host::new(headless_ui(&dir));
+        let script = json!([
+            {"name": "doc_new", "args": {"width": 64, "height": 32, "background": "white"}},
+            {"name": "layer_add_pixel", "args": {"name": "Dot"}},
+            {"name": "paint_fill_rect", "args": {"layer": "Dot", "rect": [2, 2, 8, 8], "color": "#ff0000"}},
+            {"name": "anim_setup_set", "args": {"fps": 10, "duration": 0.6}},
+            {"name": "anim_set", "args": {"layer": "Dot", "prop": "position", "keys": [0, 0, 0, 5, 40, 10]}},
+            {"name": "audio_add", "args": {"path": wav.to_string_lossy(), "frame": 1, "gain_db": -3}},
+            {"name": "video_export", "args": {"format": "gif", "path": dir.join("by-name.gif").to_string_lossy()}},
+            {"name": "file_save", "args": {"path": nvp.to_string_lossy()}},
+        ]);
+        let mut sink = Vec::new();
+        assert_eq!(
+            run_script(&mut host, &script, false, &mut sink),
+            0,
+            "{}",
+            String::from_utf8_lossy(&sink)
+        );
+        assert!(dir.join("by-name.gif").is_file());
+        let jobs = json!([
+            {"document": nvp.to_string_lossy(), "format": "mkv-av1", "path": dir.join("clip.mkv").to_string_lossy()},
+            {"document": nvp.to_string_lossy(), "format": "png-seq", "path": dir.join("seq").to_string_lossy(), "first": 1, "last": 3},
+            {"document": nvp.to_string_lossy(), "format": "gif", "path": "/no/such/folder/x.gif"},
+        ]);
+        let list = jobs.as_array().unwrap().clone();
+        let mut opts = Options::new(Mode::RenderQueue(dir.join("jobs.json")));
+        opts.allow_dirs = queue_dirs(&list);
+        assert!(opts.allow_dirs.contains(&dir) && opts.allow_dirs.contains(&dir.join("seq")));
+        let mut host = Host::new(Ui::headless(&opts));
+        let mut out = Vec::new();
+        assert_eq!(
+            render_queue(&mut host, &list, &mut out),
+            1,
+            "the third job fails"
+        );
+        let lines: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["ok"], true, "{}", lines[0]);
+        assert_eq!(lines[0]["result"]["frames"], 6);
+        assert_eq!(lines[1]["ok"], true, "{}", lines[1]);
+        assert_eq!(lines[2]["ok"], false);
+        // Matroska holds the sound; a sequence gets it as a .wav beside the frames.
+        let mkv = std::fs::read(dir.join("clip.mkv")).unwrap();
+        assert!(mkv.windows(13).any(|w| w == b"A_PCM/INT/LIT"));
+        let mut names: Vec<String> = std::fs::read_dir(dir.join("seq"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 4, "{names:?}");
+        assert!(names.iter().any(|n| n.ends_with(".wav")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_writes_a_range_of_frames_of_a_saved_animation() {
+        let dir = std::env::temp_dir().join(format!("nvp-headless-range-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let nvp = dir.join("glide.nvp");
+        let mut host = Host::new(headless_ui(&dir));
+        let script = json!([
+            {"name": "doc_new", "args": {"width": 40, "height": 20, "background": "transparent"}},
+            {"name": "layer_add_pixel", "args": {"name": "Logo"}},
+            {"name": "paint_fill_rect", "args": {"layer": "Logo", "rect": [2, 2, 6, 6], "color": "#ff0000"}},
+            {"name": "anim_setup_set", "args": {"fps": 10, "duration": 1}},
+            {"name": "anim_set", "args": {"layer": "Logo", "prop": "position", "keys": [0, 5, 5, 4, 33, 13], "ease": "easy_ease"}},
+            {"name": "anim_set", "args": {"layer": "Logo", "prop": "opacity", "keys": [0, 0, 4, 1]}},
+            {"name": "file_save", "args": {"path": nvp.to_string_lossy()}},
+        ]);
+        let mut sink = Vec::new();
+        assert_eq!(
+            run_script(&mut host, &script, false, &mut sink),
+            0,
+            "{}",
+            String::from_utf8_lossy(&sink)
+        );
+        let mut host = Host::new(headless_ui(&dir));
+        let v = render_frames(&mut host, &nvp, &dir.join("glide.png"), (1, 4)).unwrap();
+        assert_eq!(v["count"], 4, "{v}");
+        let again = dir.join("again");
+        std::fs::create_dir_all(&again).unwrap();
+        let doc = nvp_io::nvp::load(&nvp).unwrap();
+        crate::animui::export_png_sequence(
+            &doc,
+            &again,
+            "glide",
+            crate::animui::ExportRange { first: 1, last: 4 },
+            &|| false,
+            &|_, _| {},
+        )
+        .unwrap();
+        for f in 1..=4 {
+            let name = crate::animui::frame_file_name("glide", f);
+            assert_eq!(
+                std::fs::read(dir.join(&name)).unwrap(),
+                std::fs::read(again.join(&name)).unwrap(),
+                "{name}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

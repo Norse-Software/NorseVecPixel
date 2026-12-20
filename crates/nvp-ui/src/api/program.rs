@@ -10,12 +10,13 @@ pub static SPECS: &[Spec] = &[
     Spec {
         name: "persona_set",
         group: Group::View,
-        summary: "Switch persona (Vector, Pixel, Layout, Export).",
+        summary: "Switch persona (Vector, Pixel, Layout, Effects).",
         help: "A persona decides which tools and panels are shown. The first tool of the \
-               persona becomes the active tool. The AI commands work in any persona.",
+               persona becomes the active tool. The AI and export commands (file_export, export_run, \
+               slices) work in any persona.",
         params: &[Param::req(
             "persona",
-            Ty::Enum(&["Vector", "Pixel", "Layout", "Export"]),
+            Ty::Enum(&["Vector", "Pixel", "Layout", "Effects"]),
             "The persona.",
         )],
         needs_doc: false,
@@ -27,7 +28,8 @@ pub static SPECS: &[Spec] = &[
         name: "tool_list",
         group: Group::View,
         summary: "List the tools of the current persona and the active tool.",
-        help: "Tool names are the ones tool_set takes. Mouse tools only matter for people \
+        help: "Tool names are the ones tool_set takes: \"tools\" is the column people see, \
+               \"more\" the persona's tools left out of it. Mouse tools only matter for people \
                watching: agents change the document through commands, not through tools.",
         params: &[],
         needs_doc: false,
@@ -78,11 +80,6 @@ fn persona_set(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
         .ok_or_else(|| ApiError::new(format!("unknown persona {want}")))?;
     ui.persona = p;
     ui.tool = ui.persona_tools(p).first().copied().unwrap_or_default();
-    if p == Persona::Export {
-        ui.panel_request = Some(crate::layout::PanelRequest::Show(
-            crate::panels::Tab::Export,
-        ));
-    }
     Ok(Out::json(json!({"ok": true, "tool": ui.tool.id()})))
 }
 
@@ -92,8 +89,17 @@ fn tool_list(ui: &mut Ui, _a: &Args) -> Result<Out, ApiError> {
         .iter()
         .map(|t| t.id())
         .collect();
+    let shown = ui.persona_tools(ui.persona);
+    let more: Vec<String> = ui
+        .persona
+        .tools()
+        .iter()
+        .chain(ui.persona.more_tools())
+        .filter(|t| !shown.contains(t))
+        .map(|t| t.id())
+        .collect();
     Ok(Out::json(
-        json!({"persona": ui.persona.label(), "active": ui.tool.id(), "tools": tools}),
+        json!({"persona": ui.persona.label(), "active": ui.tool.id(), "tools": tools, "more": more}),
     ))
 }
 
@@ -101,9 +107,9 @@ fn tool_set(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
     let name = a.text("tool").unwrap_or("");
     let tool = Tool::from_id(name)
         .ok_or_else(|| ApiError::new(format!("unknown tool {name}; tool_list shows the tools")))?;
-    if !ui.persona_tools(ui.persona).contains(&tool) {
+    if !ui.persona_offers(ui.persona, tool) {
         return Err(ApiError::new(format!(
-            "{name} is not shown in the {} persona; persona_set first or pick from tool_list",
+            "{name} is not a tool of the {} persona; persona_set first or pick from tool_list",
             ui.persona.label()
         )));
     }

@@ -241,9 +241,9 @@ impl Ui {
         };
         self.quick_mask = Some(QuickMask {
             mask,
-            rec: MaskRecorder::new(LayerId(0)),
-            path: None,
-            painted: false,
+            stroke: None,
+            done: Vec::new(),
+            undone: Vec::new(),
             overlay: Overlay::default(),
         });
         if matches!(
@@ -257,11 +257,12 @@ impl Ui {
 
     /// Ends quick mask mode: what was painted becomes the selection (one undo step).
     pub fn end_quick_mask(&mut self) {
+        self.quick_mask_stroke_end();
         let Some(q) = self.quick_mask.take() else {
             return;
         };
         let (w, h) = self.doc.canvas_size();
-        if !q.painted || q.mask.width() != w || q.mask.height() != h {
+        if q.done.is_empty() || q.mask.width() != w || q.mask.height() != h {
             return;
         }
         let mut sel = TiledMask::new(w, h);
@@ -281,32 +282,153 @@ impl Ui {
         }
     }
 
-    /// Paints one dab of the quick mask: `value` 255 selects, 0 deselects.
-    pub fn quick_mask_dab(&mut self, brush: &Brush, value: u8, x: f32, y: f32) {
-        // No stabiliser here: the overlay is redrawn around each pointer position, and a
-        // lagging brush would paint outside it.
+    /// The symmetry copies (canvas maps) a quick mask stroke of the current tool gets.
+    pub fn quick_mask_symmetry(&self) -> Vec<Transform> {
+        let s = self.symmetry_now();
+        if crate::symmetryui::applies_to(self.tool) && s.active() {
+            s.copies()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Starts a quick mask stroke drawn on screen: `scale` is screen points per canvas pixel
+    /// (closed loops are judged in screen points) and `copies` the symmetry copies. A stroke
+    /// that starts with a dab directly (agents) gets scale 1 and no copies.
+    pub fn quick_mask_begin_stroke(&mut self, scale: f32, copies: Vec<Transform>) {
+        // No stabiliser and no mixer: the overlay is redrawn around each pointer position, and
+        // a lagging brush would paint outside it.
         let style = nvp_raster::BrushStyle {
             stabiliser: nvp_raster::Stabiliser::default(),
             mixer: None,
             ..self.brush_style.clone()
         };
-        let style_scatter = style.scatter;
         let Some(q) = self.quick_mask.as_mut() else {
             return;
         };
-        let path = q.path.get_or_insert_with(|| StrokePath::with_style(style));
-        path.add_mask_point(&mut q.mask, &mut q.rec, brush, None, value, x, y);
-        q.painted = true;
-        // The part of the picture that has to be drawn again (scatter can throw a dab far).
-        let reach = brush.radius * (1.0 + 4.0 * style_scatter) + 3.0;
-        let r = [x - reach, y - reach, x + reach, y + reach];
-        q.overlay.mark(r);
+        if q.stroke.is_none() {
+            q.stroke = Some(QuickStroke::new(style, scale, copies));
+        }
     }
 
-    /// The pointer went up: the next dab starts a new stroke.
+    /// Whether a quick mask stroke is being painted (the button is still down).
+    pub fn quick_mask_stroking(&self) -> bool {
+        self.quick_mask.as_ref().is_some_and(|q| q.stroke.is_some())
+    }
+
+    /// Paints one dab of the quick mask: `value` 255 selects, 0 deselects.
+    pub fn quick_mask_dab(&mut self, brush: &Brush, value: u8, x: f32, y: f32) {
+        if !self.quick_mask_stroking() {
+            self.quick_mask_begin_stroke(1.0, Vec::new());
+        }
+        let scatter = self.brush_style.scatter;
+        let Some(q) = self.quick_mask.as_mut() else {
+            return;
+        };
+        let Some(s) = q.stroke.as_mut() else {
+            return;
+        };
+        if s.trail.is_empty() {
+            s.value = value;
+            s.opacity = brush.opacity;
+        }
+        s.radius = s.radius.max(brush.radius);
+        crate::quickloop::push_point(&mut s.trail, (x, y), s.scale);
+        s.path
+            .add_mask_point(&mut q.mask, &mut s.rec, brush, None, value, x, y);
+        // The part of the picture that has to be drawn again (scatter can throw a dab far),
+        // at the dab and at each of its symmetry copies.
+        let reach = brush.radius * (1.0 + 4.0 * scatter) + 3.0;
+        for (cx, cy) in std::iter::once((x, y)).chain(s.copies.iter().map(|m| m.apply((x, y)))) {
+            q.overlay
+                .mark([cx - reach, cy - reach, cx + reach, cy + reach]);
+        }
+    }
+
+    /// The pointer went up: the stroke ends (a closed loop also fills what it encloses when
+    /// that is switched on) and becomes one step of quick mask mode's own undo list.
     pub fn quick_mask_stroke_end(&mut self) {
-        if let Some(q) = self.quick_mask.as_mut() {
-            q.path = None;
+        let fill_loops = self.quick_loop_fill;
+        let Some(q) = self.quick_mask.as_mut() else {
+            return;
+        };
+        let Some(mut s) = q.stroke.take() else {
+            return;
+        };
+        let mut filled = false;
+        if fill_loops && crate::quickloop::judge(&s.trail, s.scale, s.radius).closes {
+            for poly in crate::quickloop::with_copies(&s.trail, &s.copies) {
+                if let Some(r) = crate::quickloop::fill_polygon(
+                    &mut q.mask,
+                    &mut s.rec,
+                    &poly,
+                    s.value,
+                    s.opacity,
+                ) {
+                    q.overlay.mark(r);
+                    filled = true;
+                }
+            }
+        }
+        if let Some(step) = s.rec.finish(&q.mask) {
+            q.done.push(step);
+            q.undone.clear();
+        }
+        if filled {
+            self.message = Some(if s.value == 0 {
+                "Closed loop: its inside was cleared too (Undo takes the stroke back)".into()
+            } else {
+                "Closed loop: its inside was filled too (Undo takes the stroke back)".into()
+            });
+        }
+    }
+
+    /// Undo in quick mask mode: the last stroke, with what its loop filled. With no stroke
+    /// left the mode ends, recording nothing. Returns true when quick mask mode took the Undo.
+    pub(crate) fn undo_in_quick_mask(&mut self) -> bool {
+        let Some(q) = self.quick_mask.as_mut() else {
+            return false;
+        };
+        if q.stroke.is_some() {
+            return true;
+        }
+        match q.done.pop() {
+            Some(step) => {
+                step.revert_on(&mut q.mask);
+                if let Some(b) = step.bounds() {
+                    q.overlay
+                        .mark([b.0 as f32, b.1 as f32, b.2 as f32, b.3 as f32]);
+                }
+                q.undone.push(step);
+            }
+            None => {
+                self.quick_mask = None;
+                self.message = Some("Quick mask mode ended: nothing was painted".into());
+            }
+        }
+        true
+    }
+
+    /// Redo in quick mask mode: a stroke taken back by Undo. Returns true when quick mask
+    /// mode took the Redo (its strokes are newer than anything the history could redo).
+    pub(crate) fn redo_in_quick_mask(&mut self) -> bool {
+        let Some(q) = self.quick_mask.as_mut() else {
+            return false;
+        };
+        if q.stroke.is_some() {
+            return true;
+        }
+        match q.undone.pop() {
+            Some(step) => {
+                step.replay_on(&mut q.mask);
+                if let Some(b) = step.bounds() {
+                    q.overlay
+                        .mark([b.0 as f32, b.1 as f32, b.2 as f32, b.3 as f32]);
+                }
+                q.done.push(step);
+                true
+            }
+            None => !q.done.is_empty(),
         }
     }
 
@@ -319,11 +441,119 @@ impl Ui {
 /// The state of quick mask mode.
 pub struct QuickMask {
     mask: LayerMask,
-    /// Required by the brush; the history is not used (the whole mode is one undo step).
-    rec: MaskRecorder,
-    path: Option<StrokePath>,
-    painted: bool,
+    /// The stroke being painted.
+    stroke: Option<QuickStroke>,
+    /// The strokes of this mode, oldest first: Undo takes them back one by one, and the whole
+    /// mode is one step of the document's history when it ends.
+    done: Vec<nvp_core::MaskStroke>,
+    undone: Vec<nvp_core::MaskStroke>,
     overlay: Overlay,
+}
+
+/// One quick mask stroke while the button is down.
+struct QuickStroke {
+    path: StrokePath,
+    /// The tiles before the stroke (and its loop fill), for the mode's own undo list.
+    rec: MaskRecorder,
+    /// The pointer positions (canvas pixels), for the closed-loop test.
+    trail: Vec<(f32, f32)>,
+    /// Screen points per canvas pixel when the stroke started.
+    scale: f32,
+    /// The largest brush radius of the stroke (canvas pixels).
+    radius: f32,
+    /// What the stroke paints towards (255 selects, 0 deselects) and how strongly.
+    value: u8,
+    opacity: f32,
+    /// Symmetry copies (canvas maps) of every dab and of the loop fill.
+    copies: Vec<Transform>,
+}
+
+impl QuickStroke {
+    fn new(style: nvp_raster::BrushStyle, scale: f32, copies: Vec<Transform>) -> Self {
+        let mut path = StrokePath::with_style(style);
+        path.set_copies(copies.clone());
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        Self {
+            path,
+            rec: MaskRecorder::new(LayerId(0)),
+            trail: Vec::new(),
+            scale,
+            radius: 0.0,
+            value: 255,
+            opacity: 1.0,
+            copies,
+        }
+    }
+}
+
+/// The quick mask part of the Brush and Eraser options bar (shown only in quick mask mode,
+/// right after the brush, followed by a separator).
+pub fn quick_mask_options(ui: &mut egui::Ui, app: &mut Ui) {
+    if app.quick_mask.is_none() {
+        return;
+    }
+    ui.checkbox(&mut app.quick_loop_fill, "Fill closed loops")
+        .on_hover_text(
+            "A stroke that ends back where it started also fills its inside (the Eraser \
+             clears it). A ring at the start shows where to end; one Undo takes the stroke \
+             and the fill back.",
+        );
+    ui.separator();
+}
+
+/// The loop a quick mask stroke would close, drawn while it is painted: a ring at its start
+/// shows where to end, and once ending there would fill it, the outline and the closing
+/// line are shown. Nothing is drawn while loop filling is off.
+fn draw_quick_loop(painter: &egui::Painter, app: &Ui, xf: Xf) {
+    if !app.quick_loop_fill {
+        return;
+    }
+    let Some(s) = app.quick_mask.as_ref().and_then(|q| q.stroke.as_ref()) else {
+        return;
+    };
+    let Some(&start) = s.trail.first() else {
+        return;
+    };
+    let j = crate::quickloop::judge(&s.trail, s.scale, s.radius);
+    if j.length < crate::quickloop::MIN_LENGTH / 2.0 {
+        return;
+    }
+    let colour = if s.value == 0 {
+        Color32::from_rgb(120, 200, 255)
+    } else {
+        Color32::from_rgb(255, 90, 90)
+    };
+    let centre = xf.to_screen(start.0, start.1);
+    let ring = (j.gap_canvas * xf.zoom).max(4.0);
+    let dark = egui::Stroke::new(3.0, Color32::from_black_alpha(160));
+    painter.circle_stroke(centre, ring, dark);
+    if !j.closes {
+        painter.circle_stroke(centre, ring, egui::Stroke::new(1.5, colour));
+        return;
+    }
+    painter.circle(
+        centre,
+        ring,
+        colour.gamma_multiply(0.35),
+        egui::Stroke::new(1.5, colour),
+    );
+    for poly in crate::quickloop::with_copies(&s.trail, &s.copies) {
+        let mut pts: Vec<egui::Pos2> = poly.iter().map(|p| xf.to_screen(p.0, p.1)).collect();
+        if let Some(&first) = pts.first() {
+            pts.push(first);
+        }
+        painter.add(egui::Shape::line(pts.clone(), dark));
+        painter.add(egui::Shape::dashed_line(
+            &pts,
+            egui::Stroke::new(1.5, colour),
+            6.0,
+            4.0,
+        ));
+    }
 }
 
 struct OverlayTile {
@@ -575,6 +805,7 @@ pub fn draw_quick_mask(painter: &egui::Painter, app: &mut Ui, xf: Xf) {
         .show(painter, xf, (cw, ch), u64::from(protect), &|rect, k| {
             overlay_image(mask, rect, k, protect)
         });
+    draw_quick_loop(painter, app, xf);
     let r = painter.clip_rect();
     painter.text(
         r.left_top() + egui::vec2(10.0, 8.0),
@@ -893,17 +1124,44 @@ mod tests {
             hardness: 1.0,
             ..Brush::default()
         };
-        // Undo: the mode ends (one step is made) and that step is what Undo takes back.
+        // Undo takes back the strokes of the mode one by one; with none left it ends the
+        // mode, recording nothing and leaving the selection as it was.
         let mut ui = ui_with_square();
         ui.begin_quick_mask().unwrap();
         ui.quick_mask_dab(&brush, 255, 200.0, 200.0);
         ui.quick_mask_stroke_end();
+        ui.quick_mask_dab(&brush, 255, 300.0, 300.0);
+        ui.quick_mask_stroke_end();
         let steps = ui.history.len();
         ui.undo();
+        assert!(ui.in_quick_mask());
+        assert_eq!(
+            ui.quick_mask_value(300, 300),
+            Some(0),
+            "second stroke undone"
+        );
+        assert_eq!(ui.quick_mask_value(200, 200), Some(255));
+        ui.redo();
+        assert_eq!(ui.quick_mask_value(300, 300), Some(255), "and redone");
+        ui.undo();
+        ui.undo();
+        assert_eq!(ui.quick_mask_value(200, 200), Some(0));
+        ui.undo();
         assert!(!ui.in_quick_mask());
-        assert_eq!(ui.history.len(), steps, "ended (+1) and undone (-1)");
-        assert_eq!(ui.doc.selection().unwrap().get(200, 200), 0);
+        assert_eq!(ui.history.len(), steps, "nothing recorded, nothing undone");
         assert_eq!(ui.doc.selection().unwrap().get(60, 60), 255);
+        // A stroke still being painted waits: Undo does nothing until it is let go.
+        ui.begin_quick_mask().unwrap();
+        ui.quick_mask_dab(&brush, 255, 200.0, 200.0);
+        ui.undo();
+        assert!(ui.in_quick_mask());
+        assert_eq!(ui.quick_mask_value(200, 200), Some(255));
+        // Leaving the mode makes one step; Undo then takes that back.
+        ui.end_quick_mask();
+        assert_eq!(ui.history.len(), steps + 1);
+        assert_eq!(ui.doc.selection().unwrap().get(200, 200), 255);
+        ui.undo();
+        assert_eq!(ui.doc.selection().unwrap().get(200, 200), 0);
         ui.redo();
         assert_eq!(ui.doc.selection().unwrap().get(200, 200), 255);
         // Selection commands finish the mode first, then do their own step.
@@ -928,6 +1186,121 @@ mod tests {
                 "the mask step and the command's"
             );
         }
+    }
+
+    /// A quick mask stroke round a circle of `r` canvas pixels, `turn` of the way round.
+    fn loop_stroke(ui: &mut Ui, brush: &Brush, value: u8, c: (f32, f32), r: f32, turn: f32) {
+        for i in 0..=64 {
+            let a = turn * std::f32::consts::TAU * i as f32 / 64.0;
+            ui.quick_mask_dab(brush, value, c.0 + r * a.cos(), c.1 + r * a.sin());
+        }
+        ui.quick_mask_stroke_end();
+    }
+
+    #[test]
+    fn a_closed_quick_mask_loop_fills_its_inside_in_the_same_step() {
+        let brush = Brush {
+            radius: 6.0,
+            hardness: 1.0,
+            ..Brush::default()
+        };
+        let mut ui = Ui::demo();
+        ui.doc.set_selection(None);
+        ui.begin_quick_mask().unwrap();
+        assert!(ui.quick_loop_fill, "on by default");
+        loop_stroke(&mut ui, &brush, 255, (600.0, 600.0), 150.0, 1.0);
+        assert_eq!(
+            ui.quick_mask_value(600, 600),
+            Some(255),
+            "the inside is filled"
+        );
+        assert_eq!(
+            ui.quick_mask_value(750, 600),
+            Some(255),
+            "the stroke itself"
+        );
+        assert_eq!(ui.quick_mask_value(800, 600), Some(0), "outside stays");
+        assert!(ui.message.as_deref().unwrap_or("").contains("Closed loop"));
+        // One Undo takes back the stroke and its fill together.
+        ui.undo();
+        assert_eq!(ui.quick_mask_value(600, 600), Some(0));
+        assert_eq!(ui.quick_mask_value(750, 600), Some(0));
+        ui.redo();
+        assert_eq!(ui.quick_mask_value(600, 600), Some(255));
+        // An Eraser loop inside it clears its own inside.
+        loop_stroke(&mut ui, &brush, 0, (600.0, 600.0), 80.0, 1.0);
+        assert_eq!(ui.quick_mask_value(600, 600), Some(0));
+        assert_eq!(
+            ui.quick_mask_value(700, 600),
+            Some(255),
+            "outside the eraser loop"
+        );
+        // Half a circle, a dab and a short line do not fill.
+        loop_stroke(&mut ui, &brush, 255, (1500.0, 600.0), 150.0, 0.5);
+        assert_eq!(ui.quick_mask_value(1500, 600), Some(0));
+        loop_stroke(&mut ui, &brush, 255, (1500.0, 1500.0), 8.0, 1.0);
+        assert_eq!(
+            ui.quick_mask_value(1508, 1500),
+            Some(255),
+            "the line itself"
+        );
+        assert_eq!(
+            ui.quick_mask_value(1500, 1500),
+            Some(0),
+            "a tiny loop stays open"
+        );
+        // Switched off, a closed loop only paints where the brush went.
+        ui.quick_loop_fill = false;
+        loop_stroke(&mut ui, &brush, 255, (600.0, 1500.0), 150.0, 1.0);
+        assert_eq!(ui.quick_mask_value(600, 1500), Some(0));
+        assert_eq!(ui.quick_mask_value(750, 1500), Some(255));
+        // The whole mode is still one step of the history.
+        let steps = ui.history.len();
+        ui.end_quick_mask();
+        assert_eq!(ui.history.len(), steps + 1);
+        let s = ui.doc.selection().unwrap();
+        assert_eq!(s.get(700, 600), 255, "filled by the loop");
+        assert_eq!(s.get(600, 600), 0, "cleared by the eraser loop");
+    }
+
+    #[test]
+    fn the_loop_is_judged_at_the_zoom_it_was_drawn_and_follows_symmetry() {
+        let brush = Brush {
+            radius: 3.0,
+            hardness: 1.0,
+            ..Brush::default()
+        };
+        let mut ui = Ui::demo();
+        ui.doc.set_selection(None);
+        ui.begin_quick_mask().unwrap();
+        // A circle of radius 20 canvas pixels: too small at 100 %, a real loop at 400 %.
+        ui.quick_mask_begin_stroke(1.0, Vec::new());
+        loop_stroke(&mut ui, &brush, 255, (300.0, 300.0), 20.0, 1.0);
+        assert_eq!(ui.quick_mask_value(300, 300), Some(0));
+        ui.quick_mask_begin_stroke(4.0, Vec::new());
+        loop_stroke(&mut ui, &brush, 255, (500.0, 300.0), 20.0, 1.0);
+        assert_eq!(ui.quick_mask_value(500, 300), Some(255));
+        // With a mirror across x = 1240 the copy of the loop is filled too.
+        let (w, _) = ui.doc.canvas_size();
+        let cx = w as f32 / 2.0;
+        let mirror = Transform::scale_about(-1.0, 1.0, (cx, 0.0));
+        ui.quick_mask_begin_stroke(1.0, vec![mirror]);
+        loop_stroke(&mut ui, &brush, 255, (400.0, 1200.0), 150.0, 1.0);
+        assert_eq!(ui.quick_mask_value(400, 1200), Some(255));
+        let mx = (2.0 * cx - 400.0) as u32;
+        assert_eq!(ui.quick_mask_value(mx, 1200), Some(255), "mirrored inside");
+        assert_eq!(
+            ui.quick_mask_value(mx + 150, 1200),
+            Some(255),
+            "mirrored stroke"
+        );
+        ui.undo();
+        assert_eq!(
+            ui.quick_mask_value(mx, 1200),
+            Some(0),
+            "one undo for all copies"
+        );
+        ui.end_quick_mask();
     }
 
     #[test]

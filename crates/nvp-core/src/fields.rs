@@ -26,6 +26,23 @@ pub const MAX_TOC_LEVEL: u8 = 6;
 pub struct DocInfo {
     pub title: String,
     pub author: String,
+    /// Document variables: `{var:Name}` in text shows the value. At most `MAX_VARIABLES`.
+    pub vars: std::collections::BTreeMap<String, String>,
+}
+
+/// Most document variables, the longest name and the longest value.
+pub const MAX_VARIABLES: usize = 100;
+pub const MAX_VAR_NAME_CHARS: usize = 40;
+pub const MAX_VAR_VALUE_CHARS: usize = 500;
+
+/// A variable name as stored: letters, digits, space, `_` and `-` only; empty = refused.
+pub fn clean_var_name(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-'))
+        .take(MAX_VAR_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 impl DocInfo {
@@ -36,6 +53,20 @@ impl DocInfo {
                 .filter(|c| !c.is_control())
                 .take(MAX_INFO_CHARS)
                 .collect();
+        }
+        let vars = std::mem::take(&mut self.vars);
+        for (k, v) in vars.into_iter().take(MAX_VARIABLES * 2) {
+            let k = clean_var_name(&k);
+            if k.is_empty() || self.vars.len() >= MAX_VARIABLES {
+                continue;
+            }
+            let v: String = v
+                .chars()
+                .map(|c| if c == '\n' { ' ' } else { c })
+                .filter(|c| !c.is_control())
+                .take(MAX_VAR_VALUE_CHARS)
+                .collect();
+            self.vars.insert(k, v);
         }
     }
 }
@@ -241,6 +272,9 @@ pub fn field_tokens(text: &str) -> Vec<(Range<usize>, &str)> {
                 .strip_prefix("page:")
                 .is_some_and(|t| !t.trim().is_empty())
             || inner
+                .strip_prefix("var:")
+                .is_some_and(|t| !t.trim().is_empty())
+            || inner
                 .strip_prefix("fn:")
                 .is_some_and(|t| !t.trim().is_empty());
         if known && !inner.contains('\n') && inner.len() <= MAX_NOTE_BYTES + 3 {
@@ -273,6 +307,12 @@ impl TextData {
                 "title" => v.info.title.clone(),
                 "author" => v.info.author.clone(),
                 "date" => v.date.clone(),
+                other if other.starts_with("var:") => v
+                    .info
+                    .vars
+                    .get(other[4..].trim())
+                    .cloned()
+                    .unwrap_or_else(|| "?".to_string()),
                 other if other.starts_with("fn:") => {
                     (v.note)(range.start).map_or_else(|| "?".to_string(), superscript)
                 }
@@ -726,6 +766,7 @@ mod tests {
         let info = DocInfo {
             title: "Book".into(),
             author: "Ann".into(),
+            ..Default::default()
         };
         let find = |t: &str| (t == "Intro").then_some(2);
         let mut d = TextData {

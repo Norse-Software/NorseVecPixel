@@ -32,7 +32,7 @@ impl Ui {
     }
 
     /// Ends a drag: the layer gets its old values back and one undo step is recorded.
-    fn finish_blend_edit(&mut self) {
+    pub(crate) fn finish_blend_edit(&mut self) {
         let Some((id, old_fill, old_if)) = self.blend_edit.take() else {
             return;
         };

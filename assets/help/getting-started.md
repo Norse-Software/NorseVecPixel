@@ -12,12 +12,16 @@ Norse Vecpixel is one program for vector, pixel and page-layout work. Everything
 ## Finding things
 
 - Press `Ctrl+K` to open the [command palette](topic:command-palette): type a few letters of any menu item or tool and press Enter.
-- The [personas](topic:personas) at the top switch the tools and panels to the kind of work you are doing.
+- The [personas](topic:personas) at the top (Vector, Pixel, Layout and Effects) switch the tools and panels to the kind of work you are doing: Effects adds a timeline for [animation and video](topic:effects-and-animation). For a captioned picture start from New Document, category Meme, see [memes](topic:memes).
 - Panels can be dragged around; save arrangements as [workspaces](topic:workspaces).
 
 ## Several documents
 
 Every document has a tab at the top. Closing a tab or the program asks about unsaved changes. If the program ever stops unexpectedly, unsaved work is offered back at the next start (see [troubleshooting](topic:troubleshooting)).
+
+## Language and text direction
+
+Preferences > Interface > **Language** changes the language of the menus, panels and buttons at once (documents are not touched). The default is the language of your system; a menu, panel or button that is not translated yet shows English. **Text direction** can follow the language, or force left to right or right to left; right to left swaps the sides of the tool column and the panels and starts the bars at the right edge. Translators: see the localisation guide in the project's docs.
 
 ## Updates
 

@@ -3,7 +3,8 @@
 # (docs/media/hero-*.gif) and the example documents (examples/*.nvp). Every shot is
 # of the floating layout, in the Rose and Navy colour looks (dark and light).
 #
-# Usage: tools/readme-media.sh [--only hero,effects,zoom,layout,mask,warp,hdr,arrange]
+# Usage: tools/readme-media.sh [--only hero,effects,zoom,layout,mask,warp,hdr,arrange,motion,meme,
+#                                      effects3d,library,templates,memewin]
 #                              [--binary PATH] [--no-build] [--work DIR]
 #
 # How it works: every shot starts its own copy of the program inside a nested

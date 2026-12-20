@@ -106,6 +106,22 @@ pub struct Settings {
     pub working: WorkingSpace,
 }
 
+impl Settings {
+    /// The starting settings for a file: a camera that lifts its shadows with a gain table
+    /// (phone ProRAW) also lifts their noise, so noise reduction starts on and sharpening is
+    /// gentler.
+    pub fn for_raw(raw: &RawImage) -> Settings {
+        let mut s = Settings::default();
+        if raw.colour.gain_map.is_some() {
+            s.noise_luma = 0.45;
+            s.noise_chroma = 0.6;
+            s.sharpen_amount = 0.3;
+            s.sharpen_masking = 0.5;
+        }
+        s
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -469,6 +485,21 @@ fn balance_rgb(d: &mut [f32], mul: [f32; 3]) {
     }
 }
 
+/// Multiplies every pixel by the gain the map gives for its place and brightness.
+fn apply_gain_map(img: &mut Image, map: &crate::GainMap, baseline_ev: f64) {
+    // The table is indexed by the brightness the pixel has after the baseline exposure.
+    let sc = 2f32.powf(baseline_ev as f32);
+    let (w, h) = (img.width.max(1), img.height.max(1));
+    for (i, px) in img.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        let fx = ((i % w) as f64 + 0.5) / w as f64;
+        let fy = ((i / w) as f64 + 0.5) / h as f64;
+        let g = map.gain(fx, fy, [px[0] * sc, px[1] * sc, px[2] * sc]);
+        for c in px.iter_mut() {
+            *c *= g;
+        }
+    }
+}
+
 /// The working space from XYZ (D50), its luminance row, and its matrix to linear sRGB.
 fn working_matrices(ws: WorkingSpace) -> (Mat3, [f32; 3], Mat3) {
     let to_xyz = match ws {
@@ -493,6 +524,10 @@ fn finish(
 ) -> Developed {
     // 4. Highlights.
     highlights(&mut img.data, mul, s.highlight_mode);
+    // 4b. The camera's own local tone map (phone cameras), before the exposure it was made for.
+    if let Some(map) = &raw.colour.gain_map {
+        apply_gain_map(&mut img, map, raw.colour.baseline_exposure);
+    }
     // 5. Colour and exposure.
     let (from_xyz, lum, to_srgb) = working_matrices(s.working);
     let m = colour::mul(&from_xyz, &bal.to_xyz);
@@ -918,5 +953,27 @@ mod tests {
         let mut d = vec![1.8, 0.5, 1.5];
         highlights(&mut d, mul, HighlightMode::Clip);
         assert_eq!(d, vec![1.0, 0.5, 1.0]);
+    }
+}
+
+#[cfg(test)]
+mod start_settings_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_with_a_gain_map_starts_with_noise_reduction() {
+        let mut raw = RawImage::test_pattern(8, 8);
+        assert_eq!(Settings::for_raw(&raw), Settings::default());
+        raw.colour.gain_map = Some(std::sync::Arc::new(crate::GainMap {
+            points_v: 1,
+            points_h: 1,
+            spacing: [1.0; 2],
+            origin: [0.0; 2],
+            table: 2,
+            weights: [0.0; 5],
+            gains: vec![1.0; 2],
+        }));
+        let s = Settings::for_raw(&raw);
+        assert!(s.noise_luma > 0.0 && s.sharpen_amount < Settings::default().sharpen_amount);
     }
 }

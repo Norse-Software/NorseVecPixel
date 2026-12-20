@@ -30,6 +30,7 @@ fn shape(paths: Vec<SubPath>, fill: bool, stroke: Option<StrokeStyle>) -> Vector
         global_fill: None,
         global_stroke: None,
         overprint: false,
+        repeater: None,
     }
 }
 

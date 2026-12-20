@@ -30,6 +30,7 @@ pub fn outline_look(v: &VectorData, width: f32) -> VectorData {
         global_fill: None,
         global_stroke: None,
         overprint: false,
+        repeater: None,
     }
 }
 
@@ -95,11 +96,20 @@ impl Ui {
             || self.isolated().is_some()
             || self.sel_mask_shows()
             || self.arrange_shows()
+            || self.onion_shows()
     }
 
     /// Part of the display copy's key: changes whenever a preview shows something else.
     pub fn display_gen(&self) -> u64 {
-        (self.sel_mask_gen() << 32) ^ self.arrange_gen()
+        (self.sel_mask_gen() << 32)
+            ^ self.arrange_gen()
+            ^ if self.onion_shows() {
+                self.anim.onion.signature().rotate_left(17)
+                    ^ self.anim.time.0 as u64
+                    ^ self.selected.map_or(0, |s| u64::from(s.0) << 40)
+            } else {
+                0
+            }
     }
 
     /// The document as it is shown, or `None` when that is the document itself.
@@ -128,6 +138,7 @@ impl Ui {
         }
         self.sel_mask_overlay(&mut d);
         self.arrange_overlay(&mut d);
+        self.onion_overlay(&mut d);
         Some(d)
     }
 }

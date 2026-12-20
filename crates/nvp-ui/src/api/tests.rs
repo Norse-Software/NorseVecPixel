@@ -806,7 +806,8 @@ fn adjustments_filters_and_styles_by_name() {
     let fk = call(&mut ui, "filter_kinds", json!({})).unwrap();
     assert_eq!(
         fk["filters"].as_array().unwrap().len(),
-        nvp_core::filter::KINDS.len()
+        nvp_core::filter::KINDS.len() - nvp_core::FxKind::all().count(),
+        "library effects are listed by effect_list"
     );
 
     // An adjustment on one layer: the layer is put in a group with it.
@@ -904,6 +905,10 @@ fn adjustments_filters_and_styles_by_name() {
         (
             "cutout",
             json!({"levels": 5, "edge_simplicity": 3.5, "edge_fidelity": 3}),
+        ),
+        (
+            "sticker_outline",
+            json!({"width": 40, "color": "#ffeecc", "opacity2": 1, "width2": 6, "corners": 1}),
         ),
     ] {
         let mut a = args.clone();
@@ -1031,6 +1036,41 @@ fn adjustments_filters_and_styles_by_name() {
             fidelity: 3
         })
     );
+    // The sticker outline: its own settings land in the right fields, hostile numbers are
+    // brought into range, a setting of another filter is refused, and nothing is drawn at 0.
+    let r = call(
+        &mut ui,
+        "filter_add",
+        json!({"filter": "sticker_outline", "width": 9999, "width2": -5, "opacity2": 3,
+               "color2": "#102030", "corners": 7}),
+    )
+    .unwrap();
+    let id = nvp_core::LayerId(id_of(&r, "layer").parse().unwrap());
+    let Some(nvp_core::Filter::StickerOutline(st)) = ui.doc.filter(id).copied() else {
+        panic!("a sticker outline");
+    };
+    assert_eq!(
+        (st.width, st.width2, st.opacity2, st.corners),
+        (256.0, 0.0, 1.0, 1)
+    );
+    assert_eq!(st.color2, [16.0 / 255.0, 32.0 / 255.0, 48.0 / 255.0]);
+    call(
+        &mut ui,
+        "filter_set",
+        json!({"layer": id.0.to_string(), "width": 14, "corners": 0}),
+    )
+    .unwrap();
+    let Some(nvp_core::Filter::StickerOutline(st)) = ui.doc.filter(id).copied() else {
+        panic!("a sticker outline");
+    };
+    assert_eq!((st.width, st.corners, st.opacity2), (14.0, 0, 1.0));
+    let e = call(
+        &mut ui,
+        "filter_set",
+        json!({"layer": id.0.to_string(), "radius": 3}),
+    )
+    .unwrap_err();
+    assert!(e.contains("radius"), "{e}");
     let r = call(
         &mut ui,
         "filter_add",
@@ -1633,7 +1673,7 @@ fn fills_masks_transforms_pictures_and_painting() {
     }
 }
 
-fn ui_with_fonts() -> Ui {
+pub(super) fn ui_with_fonts() -> Ui {
     let mut ui = ui();
     let mut lib = nvp_text::FontLibrary::empty();
     lib.add_font_data(include_bytes!("../../../nvp-text/tests/fonts/DejaVuSans.ttf").to_vec());
@@ -2184,10 +2224,181 @@ fn personas_tools_and_macros() {
         "Pen"
     );
     assert!(call(&mut ui, "tool_set", json!({"tool": "Nope"})).is_err());
-    assert!(call(&mut ui, "tool_set", json!({"tool": "Slice"})).is_err());
+    assert!(call(&mut ui, "tool_set", json!({"tool": "Brush"})).is_err());
+    // Export is not a persona: the Slice tool sits in the Vector and Pixel columns.
+    call(&mut ui, "tool_set", json!({"tool": "Slice"})).unwrap();
+    assert!(call(&mut ui, "persona_set", json!({"persona": "Export"})).is_err());
     assert!(call(&mut ui, "persona_set", json!({"persona": "Dream"})).is_err());
     assert!(call(&mut ui, "macro_play", json!({"name": "no such macro"})).is_err());
     assert!(call(&mut ui, "macro_list", json!({})).unwrap()["macros"].is_array());
+}
+
+#[test]
+fn ai_history_and_prompt_commands_work_by_name_and_refuse_hostile_arguments() {
+    let mut ui = ui_with_fonts();
+    // Prompts: save, replace, rename, list, delete.
+    assert_eq!(
+        call(&mut ui, "ai_prompt_list", json!({})).unwrap()["prompts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    call(
+        &mut ui,
+        "ai_prompt_save",
+        json!({"name": "Fox", "text": "a red fox"}),
+    )
+    .unwrap();
+    call(
+        &mut ui,
+        "ai_prompt_save",
+        json!({"name": "fox", "text": "a blue fox"}),
+    )
+    .unwrap();
+    call(
+        &mut ui,
+        "ai_prompt_save",
+        json!({"name": "Owl", "text": "an owl"}),
+    )
+    .unwrap();
+    call(
+        &mut ui,
+        "ai_prompt_save",
+        json!({"name": "Night owl", "rename_from": "owl"}),
+    )
+    .unwrap();
+    let list = call(&mut ui, "ai_prompt_list", json!({})).unwrap();
+    let names: Vec<_> = list["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["fox", "Night owl"]);
+    assert_eq!(list["prompts"][0]["text"], "a blue fox");
+    // Hostile or wrong input is refused with a reason and changes nothing.
+    assert!(call(&mut ui, "ai_prompt_save", json!({"name": "", "text": "x"})).is_err());
+    assert!(call(&mut ui, "ai_prompt_save", json!({"name": "a"})).is_err());
+    assert!(
+        call(
+            &mut ui,
+            "ai_prompt_save",
+            json!({"name": "a", "text": "  "})
+        )
+        .is_err()
+    );
+    let long = "x".repeat(4001);
+    assert!(
+        call(
+            &mut ui,
+            "ai_prompt_save",
+            json!({"name": "a", "text": long})
+        )
+        .is_err()
+    );
+    assert!(
+        call(
+            &mut ui,
+            "ai_prompt_save",
+            json!({"name": "fox", "rename_from": "Night owl"})
+        )
+        .is_err()
+    );
+    assert!(
+        call(
+            &mut ui,
+            "ai_prompt_save",
+            json!({"name": "a", "rename_from": "nope"})
+        )
+        .is_err()
+    );
+    assert!(call(&mut ui, "ai_prompt_delete", json!({"name": "nope"})).is_err());
+    call(&mut ui, "ai_prompt_delete", json!({"name": "NIGHT OWL"})).unwrap();
+    assert_eq!(
+        call(&mut ui, "ai_prompt_list", json!({})).unwrap()["prompts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // History: empty, then an entry, delete by id, bad ids, clear.
+    assert!(
+        call(&mut ui, "ai_history_list", json!({})).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let id = ui.ai.store.add_entry(crate::aistore::Entry {
+        id: 0,
+        provider: "openai".into(),
+        model: "m".into(),
+        action: "Picture".into(),
+        prompt: "fox".into(),
+        time: 5,
+        status: crate::aistore::Status::Failed("no route".into()),
+        thumb: None,
+    });
+    let list = call(&mut ui, "ai_history_list", json!({})).unwrap();
+    assert_eq!(list["entries"][0]["status"], "failed");
+    assert_eq!(list["entries"][0]["error"], "no route");
+    assert_eq!(list["entries"][0]["kept"], false);
+    assert!(call(&mut ui, "ai_history_delete", json!({})).is_err());
+    assert!(call(&mut ui, "ai_history_delete", json!({"id": id + 100})).is_err());
+    assert!(call(&mut ui, "ai_history_delete", json!({"id": -1})).is_err());
+    call(&mut ui, "ai_history_delete", json!({"id": id})).unwrap();
+    ui.ai.store.add_entry(crate::aistore::Entry {
+        id: 0,
+        provider: "openai".into(),
+        model: "m".into(),
+        action: "Picture".into(),
+        prompt: "p".into(),
+        time: 5,
+        status: crate::aistore::Status::Done,
+        thumb: None,
+    });
+    call(&mut ui, "ai_history_delete", json!({"all": true})).unwrap();
+    assert!(
+        call(&mut ui, "ai_history_list", json!({})).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // Variations: the count is checked and the confirmation window carries it.
+    assert!(
+        call(
+            &mut ui,
+            "ai_generate_image",
+            json!({"prompt": "a", "count": 5})
+        )
+        .is_err()
+    );
+    assert!(
+        call(
+            &mut ui,
+            "ai_generate_image",
+            json!({"prompt": "a", "count": 0})
+        )
+        .is_err()
+    );
+    assert!(
+        call(
+            &mut ui,
+            "ai_generate_image",
+            json!({"prompt": "x".repeat(4001)})
+        )
+        .is_err()
+    );
+    call(
+        &mut ui,
+        "ai_generate_image",
+        json!({"prompt": "a", "count": 3}),
+    )
+    .unwrap();
+    assert_eq!(
+        call(&mut ui, "ai_status", json!({})).unwrap()["state"],
+        "confirming"
+    );
 }
 
 #[test]
@@ -6073,4 +6284,33 @@ fn doc_new_blends_on_srgb_values_and_doc_set_colour_switches_the_blend_space() {
     assert_eq!(blend(&mut ui), "linear");
     let err = call(&mut ui, "doc_set_colour", json!({"blend": "srgb"})).unwrap_err();
     assert!(err.contains("linear"), "{err}");
+}
+
+#[test]
+fn a_story_in_linked_frames_overflows_only_when_the_last_frame_is_full() {
+    let mut ui = ui_with_fonts();
+    call(&mut ui, "doc_new", json!({"width": 600, "height": 400})).unwrap();
+    let t = call(
+        &mut ui,
+        "text_add",
+        json!({"text": "The quick brown fox jumps over the lazy dog and keeps running far away through the long forest path.", "size": 24, "font": "DejaVu Sans", "x": 20, "y": 20}),
+    )
+    .unwrap();
+    let t = id_of(&t, "layer");
+    let r = call(
+        &mut ui,
+        "text_frame_set",
+        json!({"layer": t, "auto_size": false, "width": 240, "height": 60}),
+    )
+    .unwrap();
+    assert_eq!(r["overflow"], true, "{r}");
+    call(
+        &mut ui,
+        "text_link_new",
+        json!({"from": t, "rect": [300, 20, 240, 300]}),
+    )
+    .unwrap();
+    let g = call(&mut ui, "layer_get", json!({"layer": t})).unwrap();
+    assert_eq!(g["text"]["linked_frames"].as_array().unwrap().len(), 2);
+    assert_eq!(g["text"]["overflow"], false, "{g}");
 }

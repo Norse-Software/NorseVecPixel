@@ -333,6 +333,13 @@ impl Ui {
         let (chain, which) = self.doc.chain_frames(id);
         let refs: Vec<&FrameData> = chain.iter().collect();
         let ids = self.doc.chain_of(id);
+        // The room round the text (outline, shadow, text animators) can change with `data`:
+        // the layer moves by the difference so the text itself stays where it is.
+        let room = self
+            .doc
+            .text(id)
+            .map_or(0.0, |t| t.padding() as f32 - data.padding() as f32);
+        let keep = |t: nvp_core::Transform| nvp_core::Transform::translate(room, room).then(t);
         if ids.len() > 1 && ids.len() == refs.len() {
             // Linked frames share the story: every frame shows another part, so all of them
             // are drawn again in the same step.
@@ -348,7 +355,7 @@ impl Ui {
                     .doc
                     .layer(fid)
                     .map_or(nvp_core::Transform::IDENTITY, |l| l.transform);
-                cmds.push(Box::new(SetText::edit(fid, data.clone(), img, t)));
+                cmds.push(Box::new(SetText::edit(fid, data.clone(), img, keep(t))));
             }
             self.exec_batch(label, cmds);
             return;
@@ -359,7 +366,7 @@ impl Ui {
         };
         let mut img = TiledImage::new(r.width, r.height);
         img.blit_rgba8(0, 0, r.width, r.height, &r.rgba);
-        let cmd = SetText::edit(id, data, img, layer.transform);
+        let cmd = SetText::edit(id, data, img, keep(layer.transform));
         self.exec_batch(label, vec![Box::new(cmd)]);
     }
 
@@ -563,6 +570,46 @@ pub fn dialogs(ctx: &egui::Context, app: &mut Ui) {
                 ui.end_row();
             });
             ui.weak("Text can show them with {title} and {author}; the PDF export uses them too.");
+            ui.separator();
+            ui.label("Variables");
+            ui.weak("Text shows a variable with {var:Name}, like {page}.");
+            let mut remove: Option<String> = None;
+            for (k, v) in draft.vars.iter_mut() {
+                ui.horizontal(|ui| {
+                    ui.label(k.as_str());
+                    ui.add_field(egui::TextEdit::singleline(v).desired_width(220.0))
+                        .named(&format!("Variable {k}"));
+                    if ui
+                        .button("Remove")
+                        .named(&format!("Remove variable {k}"))
+                        .clicked()
+                    {
+                        remove = Some(k.clone());
+                    }
+                });
+            }
+            if let Some(k) = remove {
+                draft.vars.remove(&k);
+            }
+            let new_id = egui::Id::new("new_variable_name");
+            let mut new_name: String = ui.data_mut(|d| d.get_temp(new_id).unwrap_or_default());
+            ui.horizontal(|ui| {
+                ui.add_field(egui::TextEdit::singleline(&mut new_name).desired_width(140.0))
+                    .named("New variable name");
+                let name = nvp_core::clean_var_name(&new_name);
+                let can = !name.is_empty()
+                    && !draft.vars.contains_key(&name)
+                    && draft.vars.len() < nvp_core::MAX_VARIABLES;
+                if ui
+                    .add_enabled(can, egui::Button::new("Add variable"))
+                    .named("Add variable")
+                    .clicked()
+                {
+                    draft.vars.insert(name, String::new());
+                    new_name.clear();
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(new_id, new_name));
             crate::dialogshell::footer(
                 ui,
                 |_| {},

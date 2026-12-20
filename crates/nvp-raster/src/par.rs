@@ -7,8 +7,9 @@ const MIN_PARALLEL: usize = 65_536;
 /// The number of threads asked for with `set_threads` (0 = as many as the computer has).
 static WANTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Sets how many threads the CPU pixel work may use: 0 = all cores, 1 = none besides the caller.
-/// Without a call, the environment variable `NVP_THREADS` decides (also 0 = all cores).
+/// Sets how many threads the CPU pixel work may use: 0 = automatic ([`default_threads`]: all
+/// cores but two), 1 = none besides the caller, any other number exactly that many.
+/// Without a call, the environment variable `NVP_THREADS` decides (also 0 = automatic).
 pub fn set_threads(n: usize) {
     WANTED.store(n.saturating_add(1), std::sync::atomic::Ordering::Relaxed);
 }
@@ -23,18 +24,39 @@ fn wanted() -> usize {
     }
 }
 
+/// The cores of this computer.
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// The automatic thread count for `cores` cores: two are left for the interface thread and the
+/// rest of the desktop, never fewer than one thread.
+pub fn default_for(cores: usize) -> usize {
+    cores.saturating_sub(2).max(1)
+}
+
+/// How many threads the pixel work uses when nobody asked for a number: [`default_for`] the
+/// cores of this computer.
+pub fn default_threads() -> usize {
+    default_for(cores())
+}
+
+/// The number of threads the pixel work uses now (the setting, or the automatic count).
+pub fn threads() -> usize {
+    match wanted() {
+        0 => default_threads(),
+        n => n,
+    }
+    .clamp(1, 64)
+}
+
 /// How many threads to use for `rows` rows holding `len` items, when fewer than `min_len`
 /// items are not worth the threads.
 fn threads_for(rows: usize, len: usize, min_len: usize) -> usize {
     if len < min_len {
         return 1;
     }
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let n = match wanted() {
-        0 => cores,
-        n => n,
-    };
-    n.clamp(1, 64).min(rows.max(1))
+    threads().min(rows.max(1))
 }
 
 /// Runs `f(index of the first pixel, pixels)` over bands of whole rows, one thread each.
@@ -142,4 +164,22 @@ pub fn par_collect<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
         .into_iter()
         .filter_map(|m| m.into_inner().ok().flatten())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_automatic_count_leaves_two_cores_free_and_never_drops_below_one() {
+        assert_eq!(default_for(16), 14);
+        assert_eq!(default_for(8), 6);
+        assert_eq!(default_for(4), 2);
+        assert_eq!(default_for(3), 1);
+        assert_eq!(default_for(2), 1);
+        assert_eq!(default_for(1), 1);
+        assert_eq!(default_for(0), 1);
+        assert!(default_threads() >= 1);
+        assert!(default_threads() <= cores());
+    }
 }

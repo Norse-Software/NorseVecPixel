@@ -412,6 +412,62 @@ pub fn draw_guides(painter: &egui::Painter, ui: &egui::Ui, app: &Ui, xf: Xf) {
     for &y in &app.snap_hits.ys {
         line(painter, xf, true, y, Stroke::new(1.0, SNAPPED));
     }
+    for m in &app.snap_hits.gaps {
+        draw_measure(painter, xf, m);
+    }
+}
+
+/// The length of a gap as shown on a measure line: whole pixels without decimals.
+pub fn measure_label(length: f32) -> String {
+    if (length - length.round()).abs() < 0.05 {
+        format!("{:.0}", length.round())
+    } else {
+        format!("{length:.1}")
+    }
+}
+
+/// One equal gap: a line across the gap with a short tick at each end and its length in
+/// canvas pixels in a small label, in the snap line colour.
+fn draw_measure(painter: &egui::Painter, xf: Xf, m: &crate::snap::Measure) {
+    let point = |v: f32| {
+        if m.along_x {
+            xf.to_screen(v, m.at)
+        } else {
+            xf.to_screen(m.at, v)
+        }
+    };
+    // Lines one pixel wide sit on pixel centres so they stay crisp (in an upright view).
+    use egui::emath::GuiRounding as _;
+    let ppp = painter.pixels_per_point();
+    let (a, b) = (
+        point(m.from).round_to_pixel_center(ppp),
+        point(m.to).round_to_pixel_center(ppp),
+    );
+    let along = b - a;
+    if !(along.x.is_finite() && along.y.is_finite()) || along.length() < 1.0 {
+        return;
+    }
+    let stroke = Stroke::new(1.0, SNAPPED);
+    let across = egui::vec2(-along.y, along.x).normalized() * 4.0;
+    painter.line_segment([a, b], stroke);
+    for end in [a, b] {
+        painter.line_segment([end - across, end + across], stroke);
+    }
+    // The label: the length on the snap colour, edged with the panel colour of the look so
+    // it stands apart from the artwork.
+    let ink = crate::theme::text_on(SNAPPED);
+    let galley = painter.layout_no_wrap(measure_label(m.length()), FontId::proportional(11.0), ink);
+    let size = galley.size() + egui::vec2(8.0, 2.0);
+    let centre = a + along / 2.0 + across.normalized() * (size.y / 2.0 + 3.0);
+    let rect = Rect::from_center_size(centre, size).round_to_pixels(ppp);
+    painter.rect(
+        rect,
+        3.0,
+        SNAPPED,
+        Stroke::new(1.0, crate::theme::tokens().panel),
+        egui::StrokeKind::Outside,
+    );
+    painter.galley(rect.min + egui::vec2(4.0, 1.0), galley, ink);
 }
 
 /// The two rulers, with a mark for the pointer.
@@ -674,7 +730,7 @@ mod tests {
         ui.settings.aids.rulers = [false; 4];
         assert!(!rulers_shown(&ui));
         // The switch is per persona: Pixel has none by default, Vector has them.
-        ui.settings.aids.rulers = [true, false, true, true];
+        ui.settings.aids.rulers = [true, false, true, false];
         ui.persona = crate::persona::Persona::Pixel;
         assert!(!rulers_shown(&ui));
         ui.persona = crate::persona::Persona::Vector;
@@ -696,6 +752,15 @@ mod tests {
             over_ruler: false,
         });
         ui.snap_hits.xs.push(10.0);
+        // Equal-gap measures, also a degenerate and a hostile one.
+        for (from, to, at) in [(20.0, 60.0, 30.0), (5.0, 5.0, 5.0), (f32::NAN, 1e30, 0.0)] {
+            ui.snap_hits.gaps.push(crate::snap::Measure {
+                along_x: from < 10.0,
+                from,
+                to,
+                at,
+            });
+        }
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
         let mut raw = egui::RawInput {

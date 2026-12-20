@@ -73,6 +73,11 @@ pub fn is_about_the_tool(text: &str) -> bool {
             "only for",
             "choose a",
             "pick a",
+            "painting on",
+            "click ",
+            "drag ",
+            "press ",
+            "hold ",
         ]
         .iter()
         .any(|w| t.contains(w))
@@ -235,5 +240,16 @@ mod tests {
         assert!(expire(&mut app, 1.0).is_some());
         assert!(expire(&mut app, 1.0 + SHOW_FOR + 0.1).is_none());
         assert_eq!(app.message, None);
+    }
+
+    #[test]
+    fn tool_hints_and_notes_are_about_the_tool() {
+        assert!(is_about_the_tool(
+            "Painting on a new pixel layer above Shape 1"
+        ));
+        assert!(is_about_the_tool("Click a corner to round it"));
+        assert!(is_about_the_tool("Hold Shift to keep the ratio"));
+        assert!(!is_about_the_tool("Opened picture.png"));
+        assert!(!is_about_the_tool("Saved"));
     }
 }

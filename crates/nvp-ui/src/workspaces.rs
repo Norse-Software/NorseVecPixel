@@ -266,7 +266,7 @@ impl Ui {
             self.dock_restore = Some(d);
         }
         // The tool must still be one the persona shows.
-        if !self.persona_tools(self.persona).contains(&self.tool)
+        if !self.persona_offers(self.persona, self.tool)
             && let Some(first) = self.persona_tools(self.persona).first().copied()
         {
             self.tool = first;
@@ -320,7 +320,7 @@ impl Ui {
         self.set_preferences(s);
         self.panel_request = Some(crate::layout::PanelRequest::Reset);
         self.workspaces.current = None;
-        if !self.persona_tools(self.persona).contains(&self.tool)
+        if !self.persona_offers(self.persona, self.tool)
             && let Some(first) = self.persona_tools(self.persona).first().copied()
         {
             self.tool = first;
@@ -470,6 +470,23 @@ mod tests {
         ui.workspaces.dir = Some(dir.clone());
         ui.dock_bytes = crate::layout::serialize(&crate::layout::default_dock());
         (ui, dir)
+    }
+
+    /// A workspace saved while Export was a persona still loads: its Export tool line is
+    /// skipped, the other personas keep their tools.
+    #[test]
+    fn a_workspace_with_the_old_export_persona_loads() {
+        let ws = Workspace::parse(
+            "name=Old\ntools_export=Move,Slice,Hand\ntools_pixel=Brush,Slice\npersona=Export\n",
+        )
+        .expect("loads");
+        assert_eq!(ws.name, "Old");
+        assert_eq!(
+            ws.toolbars[Persona::Pixel.index()],
+            Some(vec![Tool::Brush, Tool::Slice])
+        );
+        assert_eq!(ws.toolbars[Persona::Vector.index()], None);
+        assert!(!ws.to_text().contains("export"), "{}", ws.to_text());
     }
 
     #[test]

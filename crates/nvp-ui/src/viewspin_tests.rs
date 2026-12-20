@@ -557,12 +557,12 @@ fn the_magnet_button_turns_snapping_off_and_on_in_one_click_in_every_editing_per
         assert!(ui.settings.aids.snap.on, "{persona:?}: and on again");
     }
     let mut ui = fresh();
-    ui.persona = crate::Persona::Export;
+    ui.persona = crate::Persona::Pixel;
     ui.tool = Tool::Slice;
     let ctx = egui::Context::default();
     assert!(
-        bar_node(&ctx, &mut ui, "Snapping").is_none(),
-        "the Export persona has nothing to snap"
+        bar_node(&ctx, &mut ui, "Snapping").is_some(),
+        "the Slice tool lives in an editing persona and keeps the magnet"
     );
 }
 

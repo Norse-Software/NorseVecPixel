@@ -88,7 +88,7 @@ impl Ui {
     }
 
     /// The picture and grid of a table record.
-    fn table_picture(&self, data: &TableData) -> Option<(TiledImage, TableLayout)> {
+    pub(crate) fn table_picture(&self, data: &TableData) -> Option<(TiledImage, TableLayout)> {
         let (r, lay) = nvp_text::render_table(self.fonts.get()?, data).ok()?;
         let mut img = TiledImage::new(r.width, r.height);
         img.blit_rgba8(0, 0, r.width, r.height, &r.rgba);
@@ -199,6 +199,16 @@ impl Ui {
 
     /// Changes a table with `f`, as one undo step.
     pub fn set_table(&mut self, id: LayerId, f: impl FnOnce(&mut TableData)) {
+        self.set_table_as(id, "Edit table", f);
+    }
+
+    /// Like `set_table`, with the name the undo step shows.
+    pub fn set_table_as(
+        &mut self,
+        id: LayerId,
+        label: &'static str,
+        f: impl FnOnce(&mut TableData),
+    ) {
         self.commit_table_edit();
         let Some(mut data) = self.doc.table(id).cloned() else {
             return;
@@ -215,7 +225,7 @@ impl Ui {
         let Some((pixels, _)) = self.table_picture(&data) else {
             return;
         };
-        self.exec(SetTable::edit(id, "Edit table", data, pixels, t));
+        self.exec(SetTable::edit(id, label, data, pixels, t));
     }
 
     /// Changes the origin cells inside the selection (merged cells count once).
@@ -547,7 +557,7 @@ pub fn cell_window(ctx: &egui::Context, app: &mut Ui) {
         .doc
         .table(id)
         .and_then(|t| t.cell(r, c))
-        .map(|x| x.text.text.clone())
+        .map(|x| x.formula.clone().unwrap_or_else(|| x.text.text.clone()))
     else {
         app.table_cell_edit = None;
         return;
@@ -568,6 +578,8 @@ pub fn cell_window(ctx: &egui::Context, app: &mut Ui) {
                 && let Some(mut d) = app.doc.table(id).cloned()
             {
                 if let Some(cell) = d.cell_mut(r, c) {
+                    // Typing replaces a formula; a text that starts with "=" is a new one.
+                    cell.formula = None;
                     cell.text.text = text.clone();
                 }
                 app.begin_table_edit(id);
@@ -575,7 +587,7 @@ pub fn cell_window(ctx: &egui::Context, app: &mut Ui) {
             }
             crate::dialogshell::footer(
                 ui,
-                |ui| ui.weak("Tab goes to the next cell"),
+                |ui| ui.weak("Tab goes to the next cell; start with = for a formula"),
                 |ui| done |= ui.add(crate::dialogshell::primary_button("Done")).clicked(),
             );
         });
@@ -713,6 +725,7 @@ pub fn options(ui: &mut egui::Ui, app: &mut Ui) {
     {
         app.set_table(id, |d| d.unmerge(r0, c0));
     }
+    feature_menus(ui, app, id, c0);
     ui.separator();
     // Fill of the selected cells.
     let first = t.cell(r0, c0).cloned().unwrap_or_default();
@@ -816,4 +829,94 @@ pub fn options(ui: &mut egui::Ui, app: &mut Ui) {
         }
     }
     crate::menus::tool_hint(ui, "Drag a line to resize · double-click a cell to type");
+}
+
+/// Table styles, sorting and splitting in the options bar.
+fn feature_menus(ui: &mut egui::Ui, app: &mut Ui, id: LayerId, col: usize) {
+    let styles: Vec<(u32, String)> = app
+        .doc
+        .styles()
+        .tables
+        .iter()
+        .map(|s| (s.id, s.name.clone()))
+        .collect();
+    egui::ComboBox::from_id_salt("table_style_menu")
+        .selected_text("Table style")
+        .show_ui(ui, |ui| {
+            for (sid, name) in &styles {
+                ui.horizontal(|ui| {
+                    if ui.button(name).clicked() {
+                        app.table_style_apply(id, *sid);
+                        ui.close();
+                    }
+                    if ui
+                        .small_button("Redefine")
+                        .on_hover_text("Make this style match the table")
+                        .clicked()
+                    {
+                        app.table_style_redefine(id, *sid);
+                        ui.close();
+                    }
+                    if ui.small_button("Delete").clicked() {
+                        app.table_style_delete(*sid);
+                        ui.close();
+                    }
+                });
+            }
+            if !styles.is_empty() {
+                ui.separator();
+            }
+            if ui.button("New style from this table").clicked() {
+                let name = format!("Table style {}", styles.len() + 1);
+                app.table_style_from(id, &name);
+                ui.close();
+            }
+        })
+        .response
+        .named("Table style");
+    egui::ComboBox::from_id_salt("table_sort_menu")
+        .selected_text("Sort")
+        .show_ui(ui, |ui| {
+            if ui.button("Sort column A to Z (small to large)").clicked() {
+                app.sort_table(id, col, true);
+                ui.close();
+            }
+            if ui.button("Sort column Z to A (large to small)").clicked() {
+                app.sort_table(id, col, false);
+                ui.close();
+            }
+        })
+        .response
+        .named("Sort");
+    let key = egui::Id::new("table_split_height");
+    let mut room: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(600.0);
+    egui::ComboBox::from_id_salt("table_split_menu")
+        .selected_text("Split")
+        .show_ui(ui, |ui| {
+            ui.label("Room for each piece (px)");
+            ui.add_field(egui::DragValue::new(&mut room).range(40.0..=20_000.0))
+                .named("Room for each piece");
+            if ui
+                .button("Split here (header repeats)")
+                .on_hover_text("Rows that do not fit continue in new tables beside this one")
+                .clicked()
+            {
+                let spec = crate::tablefeat::SplitSpec {
+                    height: Some(room),
+                    gap: 40.0,
+                    repeat_header: true,
+                    ..Default::default()
+                };
+                match app.split_table(id, &spec) {
+                    Ok(r) => {
+                        app.message = Some(format!("Split into {} tables", r.layers.len()));
+                    }
+                    Err(e) => app.message = Some(e),
+                }
+                ui.close();
+            }
+        })
+        .response
+        .named("Split");
+    ui.data_mut(|d| d.insert_temp(key, room));
 }

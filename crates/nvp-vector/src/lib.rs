@@ -14,6 +14,7 @@ mod distort;
 mod edit;
 mod geometry;
 mod knife;
+mod maskraster;
 mod nodeops;
 mod pathfinder;
 mod render;
@@ -40,6 +41,7 @@ pub use knife::{
     CutError, cut_path_by_line, cut_shape, line_crossings, point_on, scissor_shape, split_islands,
     split_path_at,
 };
+pub use maskraster::mask_of_shape;
 pub use nodeops::{
     Align, AverageAxis, NodeKind, NodeRef, OffsetJoin, PathOp, SimplifyPreset, align_nodes,
     apply_op, average_nodes, break_at, delete_nodes, distribute_nodes, expand_stroke, join_paths,

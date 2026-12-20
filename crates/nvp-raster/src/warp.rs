@@ -292,6 +292,9 @@ pub fn render_warp_masked(
     warp: &Warp,
     mask: Option<&nvp_core::LayerMask>,
 ) -> Option<Shown> {
+    if warp.is_triangles() {
+        return crate::puppet::render_triangles(src, mask, warp, true);
+    }
     let frame = warp.frame()?;
     let mut flat = Flat::of(src, warp.src)?;
     if let Some(m) = mask {
@@ -351,11 +354,13 @@ pub fn render_warp_masked(
             }
             Kind::Mesh { tris }
         }
+        WarpKind::Triangles { .. } => return None,
     };
     let _ = (sx, sy);
     // How much bigger the warped shape is than the source, by area.
     let outline: Vec<[f32; 2]> = match &warp.kind {
         WarpKind::Perspective { corners } => corners.to_vec(),
+        WarpKind::Triangles { posed, .. } => posed.clone(),
         WarpKind::Mesh { cols, rows, points } => {
             let mut o = Vec::new();
             let (nu, nv) = ((cols - 1) * 8, (rows - 1) * 8);
@@ -404,9 +409,7 @@ pub fn render_warp_masked(
     };
     let (fw, fh) = (frame[2] as u32, frame[3] as u32);
     let strips: Vec<u32> = (0..fh).step_by(STRIP as usize).collect();
-    let threads = std::thread::available_parallelism()
-        .map_or(2, |n| n.get())
-        .min(strips.len().max(1));
+    let threads = crate::par::threads().min(strips.len().max(1));
     let results = std::sync::Mutex::new(Vec::new());
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -460,6 +463,9 @@ fn mask_key(m: &nvp_core::LayerMask) -> u64 {
 pub enum Display<'a> {
     Own(&'a TiledImage),
     Warped(Arc<Shown>),
+    /// A text, table or picture frame shown larger than its pixels, drawn again larger (see
+    /// `nvp_core::sharp`).
+    Sharp(Arc<TiledImage>),
 }
 
 impl Display<'_> {
@@ -467,6 +473,7 @@ impl Display<'_> {
         match self {
             Display::Own(i) => i,
             Display::Warped(s) => &s.image,
+            Display::Sharp(i) => i,
         }
     }
 }
@@ -477,20 +484,34 @@ pub fn display_image(doc: &Document, id: LayerId) -> Option<Display<'_>> {
     // A smart object shows its picture like a pixel layer (see `nvp_core::smart`).
     let img = doc.picture(id)?;
     let Some(warp) = doc.warp(id) else {
+        if let Some((_, sharp)) = doc.sharp_picture(id) {
+            return Some(Display::Sharp(sharp));
+        }
         return Some(Display::Own(img));
     };
     // A mask that is on bends with the picture (see `render_warp_masked`).
     let mask = doc
         .mask(id)
         .filter(|_| doc.layer(id).is_some_and(|l| l.mask_enabled));
+    let tri = warp.is_triangles();
+    let linear = !doc.blend_space().is_encoded();
     let key = warp.fingerprint()
         ^ source_key(img).rotate_left(17)
         ^ mask.map_or(0, |m| mask_key(m).rotate_left(31) | 1)
-        ^ u64::from(PREVIEW.load(Ordering::Relaxed));
+        ^ if tri {
+            u64::from(linear) << 7
+        } else {
+            u64::from(PREVIEW.load(Ordering::Relaxed))
+        };
     if let Some(hit) = doc.shown_cache().get(id, key) {
         return Some(Display::Warped(hit));
     }
-    let Some(shown) = render_warp_masked(img, warp, mask) else {
+    let made = if tri {
+        crate::puppet::render_triangles(img, mask, warp, linear)
+    } else {
+        render_warp_masked(img, warp, mask)
+    };
+    let Some(shown) = made else {
         return Some(Display::Own(img));
     };
     let shown = Arc::new(shown);

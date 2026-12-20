@@ -1128,6 +1128,8 @@ pub(crate) fn picker_body(
 pub(crate) struct PickerExtras {
     pub recent: Vec<[u8; 3]>,
     pub swatches: Vec<[u8; 3]>,
+    /// The name of the chosen own palette (`swatches` are its colours).
+    pub swatches_name: String,
 }
 
 fn extras_id() -> egui::Id {
@@ -1150,6 +1152,7 @@ impl Ui {
         let extras = PickerExtras {
             recent: self.recent_colours.clone(),
             swatches: self.swatches.colors().to_vec(),
+            swatches_name: self.swatches.active().name.clone(),
         };
         ctx.data_mut(|d| d.insert_temp(extras_id(), extras));
     }
@@ -1363,7 +1366,12 @@ fn popup_body(ui: &mut egui::Ui, id: egui::Id, rgba: &mut [u8; 4], alpha: bool) 
         }
     };
     row(ui, "Recent", &extras.recent);
-    row(ui, "My swatches", &extras.swatches);
+    let own_title = if extras.swatches_name.is_empty() {
+        "My swatches".to_string()
+    } else {
+        extras.swatches_name.clone()
+    };
+    row(ui, &own_title, &extras.swatches);
     egui::CollapsingHeader::new("Palette")
         .id_salt(id.with("palette"))
         .default_open(false)
@@ -1544,7 +1552,10 @@ fn menu_button(ui: &mut egui::Ui, app: &mut Ui, rgb: [u8; 3]) {
         ui.separator();
         if ui.button("Add Colour to Swatches").clicked() {
             app.swatches.add(rgb);
-            app.message = Some("Colour added to the swatches".into());
+            app.message = Some(format!(
+                "Colour added to the palette {}",
+                app.swatches.active().name
+            ));
             ui.close();
         }
         ui.menu_button("Add Harmony to Swatches", |ui| {
@@ -1565,7 +1576,11 @@ fn menu_button(ui: &mut egui::Ui, app: &mut Ui, rgb: [u8; 3]) {
                     for c in colours {
                         app.swatches.add(c);
                     }
-                    app.message = Some(format!("{} added to the swatches", h.label()));
+                    app.message = Some(format!(
+                        "{} added to the palette {}",
+                        h.label(),
+                        app.swatches.active().name
+                    ));
                     ui.close();
                 }
                 ui.add_space(2.0);
@@ -1654,8 +1669,11 @@ fn paint_dots(p: &egui::Painter, rect: Rect, colour: Color32) {
 
 // ----------------------------------------------------------------------------- the swatches
 
-/// The palettes the Swatches panel offers besides the user's own.
-pub const PALETTES: [&str; 4] = ["Colors", "Greys", "Pastels", "My Swatches"];
+/// The built-in palettes the Swatches panel offers besides the person's own.
+pub const PALETTES: [&str; 3] = ["Colors", "Greys", "Pastels"];
+
+/// `Ui::palette` when the panel shows the person's chosen palette (`Ui::swatches`).
+pub const OWN_PALETTE: &str = "My Swatches";
 
 /// The colours of a built-in palette, row by row.
 pub fn palette(name: &str) -> Vec<[u8; 3]> {
@@ -1725,40 +1743,15 @@ pub fn swatches_panel(ui: &mut egui::Ui, app: &mut Ui) {
             }
         });
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let combo = egui::ComboBox::from_id_salt("palette_choice")
-                .selected_text(app.palette.clone())
-                .show_ui(ui, |ui| {
-                    for p in PALETTES {
-                        ui.selectable_value(&mut app.palette, p.to_string(), p);
-                    }
-                });
-            crate::theme::label_as(combo.response, "Palette");
-            if app.palette == "My Swatches" {
-                if ui
-                    .button("Add")
-                    .on_hover_text("Add the current colour")
-                    .clicked()
-                {
-                    let c = app.panel_colour(app.color_target);
-                    app.swatches.add([c[0], c[1], c[2]]);
-                }
-                if ui
-                    .button("Reset")
-                    .on_hover_text("Back to the starter palette")
-                    .clicked()
-                {
-                    app.swatches.reset();
-                }
-            }
-        });
+        own_palette_controls(ui, app);
         ui.add_space(4.0);
         let needle = app
             .swatch_search
             .trim()
             .trim_start_matches('#')
             .to_lowercase();
-        let colours: Vec<[u8; 3]> = if app.palette == "My Swatches" {
+        let own = app.palette == OWN_PALETTE;
+        let colours: Vec<[u8; 3]> = if own {
             app.swatches.colors().to_vec()
         } else {
             palette(&app.palette)
@@ -1788,7 +1781,7 @@ pub fn swatches_panel(ui: &mut egui::Ui, app: &mut Ui) {
                     if r.clicked() {
                         picked = Some(*c);
                     }
-                    if app.palette == "My Swatches" {
+                    if own {
                         let i = *i;
                         r.context_menu(|ui| {
                             if ui.button("Remove").clicked() {
@@ -1821,6 +1814,131 @@ pub fn swatches_panel(ui: &mut egui::Ui, app: &mut Ui) {
         let a = app.panel_colour(app.color_target)[3];
         app.set_panel_colour(app.color_target, [c[0], c[1], c[2], a]);
         app.finish_panel_colour(c);
+    }
+}
+
+/// The palette chooser (built-in palettes, then the person's own) and, for an own palette, its
+/// name and the buttons to add a colour and to make, copy, delete or reset palettes.
+fn own_palette_controls(ui: &mut egui::Ui, app: &mut Ui) {
+    let own = app.palette == OWN_PALETTE;
+    let shown = if own {
+        app.swatches.active().name.clone()
+    } else {
+        app.palette.clone()
+    };
+    let mut choose_own: Option<usize> = None;
+    let combo = egui::ComboBox::from_id_salt("palette_choice")
+        .selected_text(shown)
+        .width(ui.available_width().min(220.0))
+        .show_ui(ui, |ui| {
+            for p in PALETTES {
+                ui.selectable_value(&mut app.palette, p.to_string(), p);
+            }
+            ui.separator();
+            ui.weak("My palettes");
+            let active = app.swatches.active_index();
+            for (i, p) in app.swatches.palettes().iter().enumerate() {
+                if ui
+                    .selectable_label(own && i == active, &p.name)
+                    .on_hover_text(format!("{} colours", p.colors.len()))
+                    .clicked()
+                {
+                    choose_own = Some(i);
+                }
+            }
+        });
+    crate::theme::label_as(combo.response, "Palette");
+    if let Some(i) = choose_own {
+        app.palette = OWN_PALETTE.into();
+        app.select_swatch_palette(i);
+    }
+    if app.palette != OWN_PALETTE {
+        if ui
+            .button("My palettes")
+            .on_hover_text("Show your own palettes, kept for every document")
+            .clicked()
+        {
+            app.palette = OWN_PALETTE.into();
+        }
+        return;
+    }
+    let index = app.swatches.active_index();
+    let name_key = ui.id().with("own_palette_name");
+    let current = app.swatches.active().name.clone();
+    let mut name: String = ui
+        .data_mut(|d| d.get_temp::<(usize, String, String)>(name_key))
+        .filter(|(i, was, _)| *i == index && *was == current)
+        .map(|(_, _, typed)| typed)
+        .unwrap_or_else(|| current.clone());
+    let mut result: Option<Result<(), String>> = None;
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        let r = ui
+            .add_field(egui::TextEdit::singleline(&mut name).desired_width(140.0))
+            .named("Palette name");
+        if r.lost_focus() && name != current {
+            result = Some(app.rename_swatch_palette(index, &name).map(|_| ()));
+            ui.data_mut(|d| d.remove_temp::<(usize, String, String)>(name_key));
+        } else {
+            ui.data_mut(|d| d.insert_temp(name_key, (index, current.clone(), name.clone())));
+        }
+    });
+    let confirm_key = ui.id().with("own_palette_delete");
+    let confirming = ui.data(|d| d.get_temp::<usize>(confirm_key)) == Some(index);
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .button("Add")
+            .on_hover_text("Add the current colour to this palette")
+            .clicked()
+        {
+            let c = app.panel_colour(app.color_target);
+            app.swatches.add([c[0], c[1], c[2]]);
+        }
+        if ui
+            .button("New")
+            .on_hover_text("Make a new, empty palette")
+            .clicked()
+        {
+            result = Some(app.new_swatch_palette().map(|_| ()));
+        }
+        if ui
+            .button("Duplicate")
+            .on_hover_text("Copy this palette")
+            .clicked()
+        {
+            result = Some(app.duplicate_swatch_palette(index).map(|_| ()));
+        }
+        let last = app.swatches.palettes().len() <= 1;
+        if ui
+            .add_enabled(!last, egui::Button::new("Delete"))
+            .on_hover_text("Delete this palette")
+            .on_disabled_hover_text("The last palette cannot be deleted")
+            .clicked()
+        {
+            ui.data_mut(|d| d.insert_temp(confirm_key, index));
+        }
+        if ui
+            .button("Reset")
+            .on_hover_text("Give this palette the starter colours")
+            .clicked()
+        {
+            app.swatches.reset();
+        }
+    });
+    if confirming {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Delete {current} for good?"));
+            if ui.button("Delete palette").clicked() {
+                result = Some(app.delete_swatch_palette(index));
+                ui.data_mut(|d| d.remove_temp::<usize>(confirm_key));
+            }
+            if ui.button("Keep").clicked() {
+                ui.data_mut(|d| d.remove_temp::<usize>(confirm_key));
+            }
+        });
+    }
+    if let Some(Err(e)) = result {
+        app.message = Some(e);
     }
 }
 
@@ -2478,10 +2596,7 @@ mod tests {
     fn palettes_have_colours_and_the_default_is_the_big_grid() {
         assert_eq!(palette("Colors").len(), 15 * 9);
         assert_eq!(palette("Greys").len(), 16);
-        assert!(
-            palette("My Swatches").is_empty(),
-            "those are the user's own"
-        );
+        assert!(palette(OWN_PALETTE).is_empty(), "those are the user's own");
     }
 
     /// One frame of a picker drag as `sliders` / `picker_body` / `tints` do it: the numbers for

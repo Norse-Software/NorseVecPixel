@@ -447,16 +447,8 @@ fn transform(ui: &mut EguiUi, app: &mut Ui) {
         }
     }
     // One undo step for a whole drag or typed value.
-    if !active && let Some((edited, before)) = app.xform_edit.take() {
-        let now = app.doc.layer(edited).map(|l| l.transform);
-        if let Some(now) = now
-            && now != before
-        {
-            if let Some(l) = app.doc.layer_mut(edited) {
-                l.transform = before;
-            }
-            app.exec_transform(edited, now);
-        }
+    if !active {
+        app.commit_xform_edit();
     }
     if let Some(op) = op {
         app.transform_op(op);
@@ -550,12 +542,8 @@ fn wrap_controls(ui: &mut EguiUi, app: &mut Ui, id: LayerId) {
         app.exec(SetWrap::new(id, on.then_some(TextWrap { margin })));
     }
     // One undo step for a whole drag or typed value.
-    if !active && let Some((edited, was)) = app.wrap_edit.take() {
-        let now = app.doc.wrap(edited);
-        if now != was {
-            let _ = app.doc.set_wrap(edited, was);
-            app.exec(SetWrap::new(edited, now));
-        }
+    if !active {
+        app.commit_wrap_edit();
     }
 }
 
@@ -1022,8 +1010,18 @@ fn toolbar_kinds(ui: &mut EguiUi, app: &mut Ui, side: f32, find_open: &mut bool,
 /// The fixed top of the Layers panel, above the scrolling list: Edit layer / Edit mask, the
 /// selected layer's blend mode and opacity, and a group's mode. It never scrolls away with the
 /// list. Draws nothing without a selection.
+///
+/// An adjustment or filter layer has no blend mode, so its Layer / Mask choice shares the row
+/// with the opacity: its settings (a Curves box above all) sit in the list's view under this
+/// head, and a row of its own took the room the curve box needs in low windows (a new
+/// adjustment takes the selection as its mask, so masked ones are common).
 fn layers_head(ui: &mut EguiUi, app: &mut Ui) {
-    if app.selected.is_some_and(|id| app.doc.mask(id).is_some()) {
+    let masked = app.selected.is_some_and(|id| app.doc.mask(id).is_some());
+    let effect = app
+        .selected
+        .and_then(|id| app.doc.layer(id))
+        .is_some_and(|l| matches!(l.kind, LayerKind::Adjustment | LayerKind::LiveFilter));
+    if masked && !effect {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut app.edit_mask, false, "Edit layer");
             ui.selectable_value(&mut app.edit_mask, true, "Edit mask");
@@ -1038,6 +1036,13 @@ fn layers_head(ui: &mut EguiUi, app: &mut Ui) {
             .doc
             .layer(look)
             .map_or((sel.opacity, sel.blend), |l| (l.opacity, l.blend));
+        if masked && effect {
+            ui.horizontal(|ui| {
+                edit_target_pair(ui, app);
+                opacity_slider(ui, app, look, opacity);
+            });
+            return;
+        }
         // Adjustment and filter layers act on what is below them: no blend mode.
         let blend =
             (!matches!(kind, LayerKind::Adjustment | LayerKind::LiveFilter)).then_some(blend);
@@ -1172,19 +1177,51 @@ fn layers_list(ui: &mut EguiUi, app: &mut Ui) -> f32 {
     // Topmost layer first; a layer's own effects under it (see `layertree`).
     let tree = crate::layertree::rows(&app.doc, &app.fx_collapsed);
     let mut placed: Vec<(crate::layertree::Row, egui::Rect)> = Vec::with_capacity(tree.len());
+    #[cfg(test)]
+    let mut drawn_rows = 0usize;
     ui.scope(|ui| {
         // Rows touch, so there is no gap where a click or a drop finds nothing.
         ui.spacing_mut().item_spacing.y = 0.0;
         // Text in a row must never take the row's clicks and drags (for selecting letters).
         ui.style_mut().interaction.selectable_labels = false;
+        // Only the rows in view (and a little round it) are laid out; the others only take
+        // their height, so a list of thousands of layers costs what its visible rows cost. Every
+        // row's place is still known (`placed`), for drops, scrolling and the dock's fitting.
+        let mut lazy = LazyRows::new(ui);
         for row in tree {
-            let rect = layer_row(ui, app, &row, filtering, &matches);
+            let height = row_height(&row);
+            let rect = if lazy.must_draw(ui, app, &row, height) {
+                lazy.catch_up(ui);
+                #[cfg(test)]
+                {
+                    drawn_rows += 1;
+                }
+                let rect = layer_row(ui, app, &row, filtering, &matches);
+                lazy.drew(rect);
+                rect
+            } else {
+                lazy.skip(height)
+            };
             placed.push((row, rect));
             if settings.is_none()
                 && drawn_for == Some(row.id)
                 && let Some(kind) = app.doc.layer(row.id).map(|l| l.kind)
             {
                 let id = row.id;
+                // The settings under the row: laid out while in view (or before their height
+                // is known), else they only take the height they had when last drawn.
+                let kept: Option<(f32, f32)> =
+                    ui.data(|d| d.get_temp(egui::Id::new((SETTINGS_KEPT, id))));
+                if let Some((h, shrunk)) = kept
+                    && !lazy.in_view(h)
+                {
+                    if shrunk > 0.0 {
+                        ui.data_mut(|d| d.insert_temp(egui::Id::new(SETTINGS_SHRUNK), shrunk));
+                    }
+                    settings = Some(lazy.skip(h));
+                    continue;
+                }
+                lazy.catch_up(ui);
                 let r = ui.scope(|ui| {
                     ui.spacing_mut().item_spacing = spacing;
                     ui.style_mut().interaction.selectable_labels = true;
@@ -1204,13 +1241,24 @@ fn layers_list(ui: &mut EguiUi, app: &mut Ui) -> f32 {
                         });
                     ui.separator();
                 });
-                settings = Some(r.response.rect);
+                let rect = r.response.rect;
+                let shrunk: f32 = ui
+                    .data(|d| d.get_temp(egui::Id::new(SETTINGS_SHRUNK)))
+                    .unwrap_or(0.0);
+                ui.data_mut(|d| {
+                    d.insert_temp(egui::Id::new((SETTINGS_KEPT, id)), (rect.height(), shrunk))
+                });
+                lazy.drew(rect);
+                settings = Some(rect);
             }
         }
+        lazy.catch_up(ui);
     });
     #[cfg(test)]
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(egui::Id::new("test_layer_settings"), settings));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(egui::Id::new("test_layer_settings"), settings);
+        d.insert_temp(egui::Id::new("test_layer_rows_drawn"), drawn_rows);
+    });
     scroll_to_new_selection(ui, app, &placed, settings);
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
@@ -1320,6 +1368,98 @@ fn scroll_to_new_selection(
             d.remove_temp::<(u32, u32)>(settle);
         }
     });
+}
+
+/// The height and the shrinking of the settings under a layer's row when they were last drawn
+/// (egui temp data, keyed with the layer), so they can take their place unseen.
+const SETTINGS_KEPT: &str = "layers_settings_kept";
+
+/// How the curve box is used: a line under it, or its tooltip in a low view.
+const CURVE_HINT: &str = "Click to add · drag to move · right-click, Delete or drag out to remove";
+
+/// Points round the list's view in which rows are still laid out, so a row that scrolls in
+/// during a frame (a wheel step, the auto-scroll of a drag) is already there.
+const LAZY_MARGIN: f32 = 2.0 * ROW_H;
+
+/// The height of a row of the list, known without laying it out.
+fn row_height(row: &crate::layertree::Row) -> f32 {
+    if row.connector().is_some() {
+        EFFECT_ROW_H
+    } else {
+        ROW_H
+    }
+}
+
+/// Lays out only the rows of the layer list that are in view. A row out of view takes its
+/// height as empty space (the gaps of several are one `add_space`), and its rectangle is
+/// worked out from where it would be, the same rectangle `layer_row` would give it.
+struct LazyRows {
+    /// Where the next row starts.
+    y: f32,
+    /// Height of the rows passed since the last one laid out, not yet given to the layout.
+    pending: f32,
+    left: f32,
+    width: f32,
+    /// The part of the list in view, with `LAZY_MARGIN` round it.
+    view: egui::Rangef,
+    /// Some popup is open (only then is the menu of a row out of view looked for).
+    popups: bool,
+}
+
+impl LazyRows {
+    fn new(ui: &EguiUi) -> Self {
+        let clip = ui.clip_rect();
+        Self {
+            y: ui.cursor().top(),
+            pending: 0.0,
+            left: ui.cursor().left(),
+            width: ui.available_width().max(140.0),
+            view: egui::Rangef::new(clip.top() - LAZY_MARGIN, clip.bottom() + LAZY_MARGIN),
+            popups: egui::Popup::is_any_open(ui.ctx()),
+        }
+    }
+
+    /// Whether something `height` tall at the current place is in view.
+    fn in_view(&self, height: f32) -> bool {
+        self.y + height >= self.view.min && self.y <= self.view.max
+    }
+
+    /// Whether `row` has to be laid out: it is in view, or it holds something that lives only
+    /// while its row is drawn (the press of a click or drag, the rename field, its menu).
+    fn must_draw(&self, ui: &EguiUi, app: &Ui, row: &crate::layertree::Row, height: f32) -> bool {
+        if self.in_view(height) {
+            return true;
+        }
+        let row_id = egui::Id::new(("layer_row", row.id, row.tag()));
+        app.layer_drag.is_some_and(|p| p.row == row_id)
+            || (row.connector().is_none()
+                && app.renaming.as_ref().is_some_and(|(id, _)| *id == row.id))
+            || (self.popups && egui::Popup::is_id_open(ui.ctx(), row_id.with("popup")))
+    }
+
+    /// Gives the layout the height of the rows passed unseen, before something is laid out.
+    fn catch_up(&mut self, ui: &mut EguiUi) {
+        if self.pending > 0.0 {
+            ui.add_space(self.pending);
+            self.pending = 0.0;
+        }
+    }
+
+    /// A row passed unseen: its rectangle.
+    fn skip(&mut self, height: f32) -> egui::Rect {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(self.left, self.y),
+            egui::vec2(self.width, height),
+        );
+        self.y += height;
+        self.pending += height;
+        rect
+    }
+
+    /// Something was laid out and ends at the bottom of `rect`.
+    fn drew(&mut self, rect: egui::Rect) {
+        self.y = rect.bottom();
+    }
 }
 
 /// The layer whose settings the list drew above its rows this frame (egui temp data).
@@ -2047,7 +2187,10 @@ fn adjustment_controls(ui: &mut EguiUi, app: &mut Ui, id: LayerId) {
     let (mut changed, mut finished) = (false, false);
     // Where the settings start: the curve box is sized from what is left in view below it.
     let top = ui.cursor().top();
-    ui.label(RichText::new(live.label()).strong());
+    // Curves puts its heading on the row of its channel choice: the box needs the height.
+    if !matches!(live, Adjustment::Curves { .. }) {
+        ui.label(RichText::new(live.label()).strong());
+    }
 
     let mut slider =
         |ui: &mut EguiUi, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
@@ -2307,6 +2450,8 @@ fn adjustment_controls(ui: &mut EguiUi, app: &mut Ui, id: LayerId) {
         } => {
             let channel = &mut app.curve_channel;
             ui.horizontal(|ui| {
+                ui.label(RichText::new(live.label()).strong());
+                ui.add_space(crate::theme::SPACE_SM);
                 for (i, name) in ["RGB", "R", "G", "B"].into_iter().enumerate() {
                     ui.selectable_value(channel, i, name);
                 }
@@ -2327,16 +2472,30 @@ fn adjustment_controls(ui: &mut EguiUi, app: &mut Ui, id: LayerId) {
             let line = ui.spacing().interact_size.y;
             let below = 2.0 * line + 4.0 * gap + ROW_H + 2.0;
             // The height of the list's view (not where the box sits in it: the list scrolls).
-            let room = ui.clip_rect().height() - (ui.cursor().top() - top) - below;
+            let mut room = ui.clip_rect().height() - (ui.cursor().top() - top) - below;
+            // In a low view the hint line under the box becomes the box's tooltip, so the box
+            // keeps more of its size (a docked 1280 x 720 window cut it by 20-25 points).
+            let hint_line = room >= crate::curve_editor::MIN_SIDE;
+            if !hint_line {
+                room += line + gap;
+            }
             let width = ui.available_width();
             let side = crate::curve_editor::box_side(width, room);
             // The panel still asks the dock for the box at its full size.
             let full = crate::curve_editor::box_side(width, f32::INFINITY);
             ui.data_mut(|d| d.insert_temp(egui::Id::new(SETTINGS_SHRUNK), full - side));
-            let edit = crate::curve_editor::curve_editor(ui, curve, tint, side);
+            let edit = crate::curve_editor::curve_editor(
+                ui,
+                curve,
+                tint,
+                side,
+                (!hint_line).then_some(CURVE_HINT),
+            );
             changed |= edit.changed;
             finished |= edit.finished;
-            ui.weak("Click to add · drag to move · right-click, Delete or drag out to remove");
+            if hint_line {
+                ui.weak(CURVE_HINT);
+            }
         }
     }
     if ui.button("Reset").clicked()
@@ -2362,6 +2521,35 @@ fn adjustment_controls(ui: &mut EguiUi, app: &mut Ui, id: LayerId) {
 }
 
 impl Ui {
+    /// Records the live Transform panel change still waiting (a drag or a typed value) as one
+    /// undo step.
+    pub(crate) fn commit_xform_edit(&mut self) {
+        let Some((edited, before)) = self.xform_edit.take() else {
+            return;
+        };
+        let now = self.doc.layer(edited).map(|l| l.transform);
+        if let Some(now) = now
+            && now != before
+        {
+            if let Some(l) = self.doc.layer_mut(edited) {
+                l.transform = before;
+            }
+            self.exec_transform(edited, now);
+        }
+    }
+
+    /// Records the live text wrap margin change still waiting as one undo step.
+    pub(crate) fn commit_wrap_edit(&mut self) {
+        let Some((edited, was)) = self.wrap_edit.take() else {
+            return;
+        };
+        let now = self.doc.wrap(edited);
+        if now != was {
+            let _ = self.doc.set_wrap(edited, was);
+            self.exec(nvp_core::SetWrap::new(edited, now));
+        }
+    }
+
     /// Records the live adjustment change still waiting as one undo step.
     pub(crate) fn commit_adj_edit(&mut self) {
         let Some((id, before)) = self.adj_edit.take() else {
@@ -2390,6 +2578,91 @@ impl Ui {
             self.exec(SetFilter::new(id, now));
         }
     }
+}
+
+/// The controls of a library effect, made from its table (`nvp_core::fxlib::LIBRARY`): a slider
+/// per number, a drop-down per choice, a box per switch and a colour row per colour; the clock
+/// is written by the animation and never shown. Returns (changed, finished) like
+/// `filter_sliders`.
+pub fn fx_controls(ui: &mut EguiUi, fx: &mut nvp_core::Fx) -> (bool, bool) {
+    use nvp_core::fxlib::PKind;
+    let (mut changed, mut finished) = (false, false);
+    let kind = fx.kind;
+    for (slot, spec) in nvp_core::Fx::shown_params(kind) {
+        match spec.kind {
+            PKind::Num { min, max, .. } | PKind::Int { min, max, .. } => {
+                let mut v = fx.p[slot];
+                let mut s = crate::slider::Slider::new(&mut v, min..=max)
+                    .text(spec.label)
+                    .label_first(FILTER_LABEL);
+                if matches!(spec.kind, PKind::Int { .. }) {
+                    s = s.integer();
+                }
+                let r = ui.add(s);
+                if r.changed() {
+                    fx.p[slot] = spec.tame(v, 0);
+                    changed = true;
+                }
+                finished |= r.drag_stopped() || (r.changed() && !r.dragged());
+            }
+            PKind::Choice { options, .. } => {
+                let mut i = (fx.p[slot].max(0.0) as usize).min(options.len() - 1);
+                ui.horizontal(|ui| {
+                    filter_label(ui, spec.label);
+                    let r = egui::ComboBox::from_id_salt(("fx_choice", kind.id(), slot))
+                        .selected_text(options[i])
+                        .show_ui(ui, |ui| {
+                            let mut picked = false;
+                            for (n, o) in options.iter().enumerate() {
+                                picked |= ui.selectable_value(&mut i, n, *o).changed();
+                            }
+                            picked
+                        });
+                    crate::theme::label_as(r.response, spec.label);
+                    if r.inner == Some(true) {
+                        fx.p[slot] = i as f32;
+                        changed = true;
+                        finished = true;
+                    }
+                });
+            }
+            PKind::Switch { .. } => {
+                let mut on = fx.p[slot] >= 0.5;
+                if ui.checkbox(&mut on, spec.label).changed() {
+                    fx.p[slot] = if on { 1.0 } else { 0.0 };
+                    changed = true;
+                    finished = true;
+                }
+            }
+            PKind::Colour { .. } => {
+                let mut c = [fx.p[slot], fx.p[slot + 1], fx.p[slot + 2]];
+                let (mut ch, mut fin) = (false, false);
+                colour_row(ui, spec.label, &mut c, &mut ch, &mut fin);
+                if ch {
+                    for (j, v) in c.iter().enumerate() {
+                        fx.p[slot + j] = spec.tame(*v, j);
+                    }
+                }
+                changed |= ch;
+                finished |= fin;
+            }
+            PKind::Clock => {}
+        }
+    }
+    if ui
+        .button("Reset settings")
+        .on_hover_text("Puts every setting of this effect back to its standard value")
+        .clicked()
+    {
+        let clock = nvp_core::Fx::clock_slot(kind).map(|c| fx.p[c]);
+        *fx = nvp_core::Fx::new(kind);
+        if let (Some(c), Some(t)) = (nvp_core::Fx::clock_slot(kind), clock) {
+            fx.p[c] = t;
+        }
+        changed = true;
+        finished = true;
+    }
+    (changed, finished)
 }
 
 /// Sliders for the selected live filter layer; the same live-then-one-undo-step behaviour as
@@ -2622,6 +2895,70 @@ pub fn filter_sliders(ui: &mut EguiUi, cur: &mut Filter) -> (bool, bool) {
             changed |= ch;
             finished |= fin;
         }
+        Filter::StickerOutline(st) => {
+            // Controls other than sliders report here (the slider closure holds the flags).
+            let (mut ch, mut fin) = (false, false);
+            slider(
+                ui,
+                "Border width",
+                &mut st.width,
+                0.0..=nvp_core::filter::MAX_STICKER,
+            );
+            slider(ui, "Border opacity", &mut st.opacity, 0.0..=1.0);
+            colour_row(ui, "Border colour", &mut st.color, &mut ch, &mut fin);
+            slider(
+                ui,
+                "Cut line width",
+                &mut st.width2,
+                0.0..=nvp_core::filter::MAX_STICKER,
+            );
+            slider(ui, "Cut line opacity", &mut st.opacity2, 0.0..=1.0);
+            colour_row(ui, "Cut line colour", &mut st.color2, &mut ch, &mut fin);
+            let mut hard = st.corners == 1;
+            let r = ui
+                .checkbox(&mut hard, "Hard corners")
+                .on_hover_text("Square corners instead of rounded ones");
+            if r.changed() {
+                st.corners = u32::from(hard);
+                ch = true;
+                fin = true;
+            }
+            changed |= ch;
+            finished |= fin;
+        }
+        // The effects library: controls made from its table.
+        Filter::Fx(fx) => {
+            let (ch, fin) = fx_controls(ui, fx);
+            changed |= ch;
+            finished |= fin;
+        }
+        // Turns brightness into transparency; nothing to set.
+        Filter::LumaToAlpha => {}
+        // Between two linear working spaces (scene colour of 32-bit documents).
+        Filter::ColourTransform { from, to } => {
+            for (label, space) in [("From", from), ("To", to)] {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    let r = egui::ComboBox::from_id_salt(("colour_transform", label))
+                        .selected_text(space.label())
+                        .show_ui(ui, |ui| {
+                            let mut picked = false;
+                            for w in nvp_core::WorkingSpace::ALL {
+                                picked |= ui.selectable_value(space, w, w.label()).changed();
+                            }
+                            picked
+                        });
+                    crate::theme::named(
+                        r.response,
+                        &format!("Colour transform {} space", label.to_lowercase()),
+                    );
+                    if r.inner == Some(true) {
+                        changed = true;
+                        finished = true;
+                    }
+                });
+            }
+        }
         Filter::Dehaze {
             strength,
             patch,
@@ -2850,6 +3187,15 @@ fn sel_group_mode(app: &Ui, id: LayerId) -> nvp_core::GroupMode {
 
 /// The blend mode and the opacity of the selected layer, on one row (their names are in the
 /// tooltips and for screen readers).
+/// The short Layer / Mask choice of `layers_head` (named "Edit layer" / "Edit mask" for screen
+/// readers and in their tips, as the full-width row is).
+fn edit_target_pair(ui: &mut EguiUi, app: &mut Ui) {
+    for (mask, short, name) in [(false, "Layer", "Edit layer"), (true, "Mask", "Edit mask")] {
+        let r = ui.selectable_value(&mut app.edit_mask, mask, short);
+        crate::theme::label_as(r, name).on_hover_text(name);
+    }
+}
+
 fn look_row(ui: &mut EguiUi, app: &mut Ui, id: LayerId, blend: Option<BlendMode>, opacity: f32) {
     ui.horizontal(|ui| {
         if let Some(current) = blend {
@@ -3781,5 +4127,230 @@ mod list_tests {
         let p = egui::pos2(100.0, last + 40.0);
         gesture(&ctx, &mut app, p, &[], &mut t);
         assert!(app.selection().is_empty(), "nothing is selected any more");
+    }
+
+    /// A list of `n` pixel layers named L0 (bottom) to L(n-1) (top), the top one selected, after
+    /// a few frames.
+    fn long_list(n: usize) -> (egui::Context, Ui, Vec<LayerId>, f64) {
+        let mut app = Ui::new();
+        app.doc = Document::new(64, 64, 72.0);
+        app.history = History::new();
+        let ids: Vec<LayerId> = (0..n)
+            .map(|i| {
+                app.doc
+                    .add_layer(None, format!("L{i}"), LayerKind::Pixel)
+                    .unwrap()
+            })
+            .collect();
+        app.select_only(ids[n - 1]);
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        (ctx, app, ids, t)
+    }
+
+    fn drawn(ctx: &egui::Context) -> usize {
+        ctx.data(|d| d.get_temp(egui::Id::new("test_layer_rows_drawn")))
+            .expect("the list was drawn")
+    }
+
+    fn view(ctx: &egui::Context) -> egui::Rect {
+        ctx.data(|d| d.get_temp(egui::Id::new("test_layer_list_view")))
+            .expect("the list was drawn")
+    }
+
+    /// Of a long list only the rows in view are laid out, yet every row has its place: the
+    /// rectangles follow each other without a gap, as when all were laid out. Screen readers
+    /// hear the rows in view.
+    #[test]
+    fn a_long_list_lays_out_only_the_rows_in_view() {
+        let (ctx, mut app, ids, mut t) = long_list(300);
+        let all = rows(&ctx);
+        assert_eq!(all.len(), 300, "every row has a place");
+        for pair in all.windows(2) {
+            assert!((pair[1].2.top() - pair[0].2.bottom()).abs() < 0.01);
+            assert!((pair[1].2.height() - ROW_H).abs() < 0.01);
+            assert!((pair[1].2.width() - pair[0].2.width()).abs() < 0.01);
+        }
+        let n = drawn(&ctx);
+        assert!(n > 10 && n < 40, "{n} rows laid out");
+        let full = 300.0 * ROW_H;
+        assert!((all[299].2.bottom() - all[0].2.top() - full).abs() < 0.5);
+        ctx.enable_accesskit();
+        let mut labels = Vec::new();
+        t += 0.05;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(320.0, 900.0),
+            )),
+            time: Some(t),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |u| {
+            egui::CentralPanel::default().show(u, |u| layers_body(u, &mut app));
+        });
+        out.textures_delta.clear();
+        for (_, node) in &out
+            .platform_output
+            .accesskit_update
+            .expect("an update")
+            .nodes
+        {
+            if let Some(label) = node.label() {
+                labels.push(label.to_string());
+            }
+        }
+        assert!(labels.iter().any(|l| l == "L299"), "the top row is named");
+        assert!(labels.iter().any(|l| l == "L285"), "a row in view is named");
+        assert!(
+            !labels.iter().any(|l| l == "L0"),
+            "a row far out of view is not built"
+        );
+        assert!(app.doc.layer(ids[0]).is_some());
+    }
+
+    /// A layer selected far down the list (on the canvas, say) scrolls into view by the least
+    /// amount, is laid out there and takes clicks like any row.
+    #[test]
+    fn a_layer_far_down_the_list_scrolls_into_view_and_takes_a_click() {
+        let (ctx, mut app, ids, mut t) = long_list(300);
+        app.select_only(ids[3]);
+        for _ in 0..12 {
+            t += 0.05;
+            frame(&ctx, &mut app, vec![], t);
+        }
+        let shown = view(&ctx);
+        let row = row_of(&ctx, ids[3]);
+        assert!(shown.expand(0.5).contains_rect(row), "{row:?} in {shown:?}");
+        assert!(
+            (row.bottom() - shown.bottom()).abs() < 8.0,
+            "the least scroll: the row near the bottom of the view ({row:?}, {shown:?})"
+        );
+        assert!(drawn(&ctx) < 40);
+        let above = row_of(&ctx, ids[4]).center();
+        gesture(
+            &ctx,
+            &mut app,
+            above,
+            &[above + egui::vec2(2.0, 1.0)],
+            &mut t,
+        );
+        assert_eq!(app.selection(), vec![ids[4]], "a click selects the row");
+        assert_eq!(
+            row_of(&ctx, ids[4]).center(),
+            above,
+            "the list did not move"
+        );
+    }
+
+    /// A row dragged to the bottom edge of the view scrolls the list until it is far out of
+    /// view; it keeps its press all the while (it is laid out though not in view) and lands
+    /// where it was let go, in one undo step.
+    #[test]
+    fn a_drag_held_at_the_edge_keeps_its_row_while_the_list_scrolls_away() {
+        let (ctx, mut app, ids, mut t) = long_list(300);
+        let top = ids[299];
+        let from = row_of(&ctx, top).center();
+        let edge = egui::pos2(from.x, view(&ctx).bottom() - 6.0);
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+            t,
+        );
+        t += 0.05;
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(from + egui::vec2(0.0, 8.0))],
+            t,
+        );
+        for _ in 0..200 {
+            t += 0.05;
+            frame(&ctx, &mut app, vec![egui::Event::PointerMoved(edge)], t);
+        }
+        assert!(
+            app.layer_drag.is_some_and(|p| p.dragging),
+            "the press lives on"
+        );
+        assert!(
+            row_of(&ctx, top).bottom() < view(&ctx).top() - 300.0,
+            "the dragged row scrolled far out of view"
+        );
+        t += 0.05;
+        frame(&ctx, &mut app, vec![button(edge, false)], t);
+        t += 0.05;
+        frame(&ctx, &mut app, vec![], t);
+        assert!(app.layer_drag.is_none());
+        let roots = roots(&app);
+        let at = roots.iter().position(|&id| id == top).expect("still there");
+        assert!(
+            at < 280 && at > 0,
+            "the layer moved down the list (index {at})"
+        );
+        assert_eq!(app.history.labels().count(), 1, "one undo step");
+        assert_eq!(app.selection(), vec![top]);
+    }
+
+    /// The settings of the selected filter, drawn under its row, keep their height when the
+    /// list is scrolled away from them: nothing below them moves up.
+    #[test]
+    fn settings_out_of_view_keep_their_place() {
+        let (ctx, mut app, ids, mut t) = long_list(300);
+        app.add_filter("gaussian_blur");
+        assert_ne!(app.selected, Some(ids[299]));
+        for _ in 0..6 {
+            t += 0.05;
+            frame(&ctx, &mut app, vec![], t);
+        }
+        let extent = |ctx: &egui::Context| {
+            let all = rows(ctx);
+            all.last().unwrap().2.bottom() - all[0].2.top()
+        };
+        let settings = |ctx: &egui::Context| -> egui::Rect {
+            ctx.data(|d| d.get_temp::<Option<egui::Rect>>(egui::Id::new("test_layer_settings")))
+                .flatten()
+                .expect("settings under the filter row")
+        };
+        let before = extent(&ctx);
+        let tall = settings(&ctx).height();
+        assert!(tall > ROW_H, "the settings are drawn ({tall})");
+        let over = view(&ctx).center();
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -4000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(over), wheel],
+            t,
+        );
+        for _ in 0..20 {
+            t += 0.05;
+            frame(&ctx, &mut app, vec![], t);
+        }
+        let away = settings(&ctx);
+        assert!(
+            away.bottom() < view(&ctx).top() - 1000.0,
+            "the settings scrolled far out of view ({away:?})"
+        );
+        assert!(
+            (away.height() - tall).abs() < 0.5,
+            "{} vs {tall}",
+            away.height()
+        );
+        assert!(
+            (extent(&ctx) - before).abs() < 0.5,
+            "{} vs {before}",
+            extent(&ctx)
+        );
+        assert!(drawn(&ctx) < 40);
     }
 }

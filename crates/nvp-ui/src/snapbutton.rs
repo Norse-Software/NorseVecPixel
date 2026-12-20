@@ -6,12 +6,6 @@
 
 use crate::app::Ui;
 use crate::keymap::Action;
-use crate::persona::Persona;
-
-/// Whether the persona shows the button (the Export persona has nothing to snap).
-pub(crate) fn shown(app: &Ui) -> bool {
-    app.persona != Persona::Export
-}
 
 /// The tooltip: the state and the shortcut.
 pub(crate) fn tooltip(app: &Ui) -> String {
@@ -37,9 +31,6 @@ pub(crate) fn tooltip(app: &Ui) -> String {
 
 /// The magnet button and its arrow (kept narrow: the options bar is crowded in small windows).
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut Ui) {
-    if !shown(app) {
-        return;
-    }
     let t = crate::theme::tokens();
     let on = app.settings.aids.snap.on;
     let side = crate::theme::CONTROL;
@@ -98,5 +89,6 @@ fn kinds(ui: &mut egui::Ui, aids: &mut crate::settings::ViewAids) {
         ui.checkbox(&mut aids.snap.to_guides, "To guides");
         ui.checkbox(&mut aids.snap.to_layers, "To other layers (geometry)");
         ui.checkbox(&mut aids.snap.to_canvas, "To page edges and centre");
+        ui.checkbox(&mut aids.snap.to_spacing, "To equal spacing");
     });
 }

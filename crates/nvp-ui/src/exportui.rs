@@ -227,6 +227,24 @@ fn grab_part(r: (i32, i32, i32, i32), pos: Pos2, xf: Xf) -> Option<(i8, i8)> {
 }
 
 impl Ui {
+    /// Asks for the pictures of `scope` (Export Everything, the buttons of the Export panel).
+    /// With a folder in the export setup they are written at once; without one the folder
+    /// window opens first and the export runs once a folder is chosen (the folder is kept in
+    /// the setup). Closing the folder window does nothing.
+    pub fn request_export(&mut self, scope: Scope) {
+        self.export_settle(false);
+        if !self.has_document {
+            self.message = Some("Create or open a document first".into());
+            return;
+        }
+        if self.export_edit().folder.trim().is_empty() {
+            self.folder_target = Some(crate::app::FolderTarget::ExportThen(scope));
+            self.ask_for_path(crate::app::FileAction::PickFolder);
+            return;
+        }
+        self.export_request = Some(scope);
+    }
+
     /// The setup being edited: the draft while one is in progress, else the document's.
     pub fn export_edit(&self) -> ExportSetup {
         match &self.export_draft {
@@ -737,14 +755,45 @@ pub fn panel(ui: &mut egui::Ui, app: &mut Ui) {
         app.ask_for_path(crate::app::FileAction::PickFolder);
     }
     if let Some(scope) = request {
-        app.export_settle(false);
-        app.export_request = Some(scope);
+        app.request_export(scope);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_everything_without_a_folder_asks_for_one_and_then_exports() {
+        use crate::app::{FileAction, FolderTarget};
+        let mut ui = Ui::new();
+        assert!(ui.export_edit().folder.trim().is_empty());
+        ui.run_action(crate::keymap::Action::ExportEverything);
+        assert_eq!(
+            ui.export_request, None,
+            "nothing is written without a folder"
+        );
+        assert_eq!(ui.folder_target, Some(FolderTarget::ExportThen(Scope::All)));
+        assert!(
+            matches!(ui.dialog, Some((FileAction::PickFolder, _))),
+            "the folder window opens"
+        );
+        // Closing the folder window: nothing happens.
+        ui.dialog = None;
+        assert_eq!(ui.export_request, None);
+        // Asked again and a folder chosen: it is kept and the export runs.
+        ui.run_action(crate::keymap::Action::ExportEverything);
+        ui.dialog = None;
+        let msg = ui.folder_picked(PathBuf::from("/data/out")).expect("taken");
+        assert!(msg.contains("/data/out"), "{msg}");
+        assert_eq!(ui.export_edit().folder, "/data/out");
+        assert_eq!(ui.export_request, Some(Scope::All));
+        // With a folder the export runs at once.
+        ui.export_request = None;
+        ui.request_export(Scope::Slices);
+        assert_eq!(ui.export_request, Some(Scope::Slices));
+        assert!(ui.dialog.is_none());
+    }
 
     fn pages() -> Vec<PageInfo> {
         vec![

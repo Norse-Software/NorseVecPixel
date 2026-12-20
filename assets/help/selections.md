@@ -2,6 +2,8 @@
 
 A selection limits where brushes, fills, filters and clears act.
 
+The Fill tool (`G`) fills the area of similar colour where you click with the brush colour. On a pixel layer it looks at that layer. With a shape, text, table, picture frame, group or nothing selected, it looks at the picture as you see it (all layers) and fills on a new pixel layer right above the selected one; the new layer and the fill are one undo step. Tolerance and Contiguous are the Magic Wand's.
+
 ## Making one
 
 - **Marquee** (rectangle or ellipse), **Lasso** and **Magic Wand** (flood select) are in the Pixel persona.
@@ -18,6 +20,10 @@ Feather, Grow, Shrink, Border and Refine Edge (smooth, feather, contrast, shift)
 ## Quick mask
 
 Press `Q` to paint the selection with a brush: painted areas show in red. Press `Q` again and the painted result becomes the selection.
+
+**Closed loops fill.** Draw round an area and end back where you started: the inside is filled too, so you can outline a shape instead of colouring it in. While you draw, a ring at the start shows where to end, and once letting go would fill it, the loop is shown dashed. An Eraser loop clears its inside. Dabs, short strokes and scribbles never fill: the stroke must be long and enclose a clear area (judged on screen, so it feels the same at every zoom). Pen pressure and symmetry work as for painting; with symmetry on, every copy of the loop is filled. Switch it off with *Fill closed loops* in the options bar.
+
+**Undo in quick mask** takes back the last stroke, with what its loop filled; when no stroke is left, Undo ends quick mask mode. Leaving quick mask makes the painted result one undo step.
 
 ## Keeping a selection
 

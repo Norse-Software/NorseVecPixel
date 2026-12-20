@@ -731,12 +731,7 @@ fn text_frame_set(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
     if let Some(e) = failed {
         return Err(ApiError::new(e));
     }
-    let overflow = ui.doc.text_part(id).is_some_and(|(f, d)| {
-        ui.fonts.get().is_some_and(|lib| {
-            nvp_text::render_in(lib, &d.resolved(ui.doc.styles()), Some(&f))
-                .is_ok_and(|r| r.overflow)
-        })
-    });
+    let overflow = ui.story_overflows(id);
     Ok(Out::json(json!({"ok": true, "overflow": overflow})))
 }
 

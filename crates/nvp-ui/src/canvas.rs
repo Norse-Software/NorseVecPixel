@@ -144,10 +144,12 @@ impl Xf {
 
 pub const MIN_ZOOM: f32 = 0.02;
 /// Pictures made of pixels show as huge blocks long before this; shapes stay smooth to the end.
-const MAX_ZOOM: f32 = 1000.0;
+pub const MAX_ZOOM: f32 = 1000.0;
 
 struct CanvasCallback {
     params: PresentParams,
+    /// The view transform of a float document (`None` = the sRGB curve).
+    scene: Option<nvp_core::SceneView>,
 }
 
 impl CallbackTrait for CanvasCallback {
@@ -169,6 +171,7 @@ impl CallbackTrait for CanvasCallback {
                 let detail = gpu.compositor.detail();
                 let encoded = gpu.compositor.blends_encoded();
                 gpu.presenter.set_encoded_filtering(encoded);
+                gpu.presenter.set_scene_view(device, self.scene);
                 gpu.presenter
                     .prepare(device, &texture, size, self.params, detail);
             }
@@ -194,7 +197,7 @@ fn welcome(ui: &mut egui::Ui, app: &mut Ui, rect: egui::Rect) {
         egui::UiBuilder::new()
             .max_rect(egui::Rect::from_center_size(
                 rect.center(),
-                egui::vec2(rect.width().min(900.0) - 40.0, 420.0),
+                egui::vec2(rect.width().min(900.0) - 40.0, 520.0),
             ))
             .layout(egui::Layout::top_down(egui::Align::Center)),
     );
@@ -206,14 +209,7 @@ fn welcome(ui: &mut egui::Ui, app: &mut Ui, rect: egui::Rect) {
     area.add_space(6.0);
     area.weak("Create one, open a file, or drop a picture here.");
     area.add_space(14.0);
-    area.horizontal(|ui| {
-        if ui.button("New Document…").clicked() {
-            app.request(crate::app::Request::New);
-        }
-        if ui.button("Open…").clicked() {
-            app.request(crate::app::Request::Open);
-        }
-    });
+    crate::welcomeui::quick_start(&mut area, app);
     area.add_space(14.0);
     let mut hide = app.settings.welcome_hidden;
     crate::helpui::hide_switch(&mut area, &mut hide);
@@ -325,7 +321,11 @@ fn show_canvas(ui: &mut egui::Ui, app: &mut Ui) {
     {
         app.view.pan += response.drag_delta();
     }
-    if response.hovered() {
+    // A pinch of several fingers is handled by the touch gestures (`touchgest`) when they are
+    // on; egui would count it as a zoom here too.
+    let pinch_taken =
+        app.settings.touch_gestures && !app.stylus.near && ui.input(|i| i.multi_touch().is_some());
+    if response.hovered() && !pinch_taken {
         let (scroll, zoom_delta, hover) =
             ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
         app.view.pan += scroll;
@@ -361,8 +361,10 @@ fn show_canvas(ui: &mut egui::Ui, app: &mut Ui) {
     app.view.detail = detail_request(rect, ppp, xf, app.proxy_scale);
     app.snap_hits = Default::default();
     app.rotate_hint = None;
+    // Two or more fingers move, pinch and turn the view and take the pointer from the tools.
+    let touching = crate::touchgest::input(&response, ui, app, free);
     // Turning the view by hand (R or Shift+Space held) takes the pointer from everything.
-    let spinning = crate::viewspin::input(&response, ui, app, free);
+    let spinning = touching || crate::viewspin::input(&response, ui, app, free);
     // Dragging a guide out of a ruler (or moving one) takes the pointer from the tools.
     let guide_busy = spinning || crate::rulers::input(&response, ui, app, xf, free);
     // Free Transform and Transform Selection take all pointer input; a drag inside a selection
@@ -384,7 +386,8 @@ fn show_canvas(ui: &mut egui::Ui, app: &mut Ui) {
         selection_input(&response, ui, app, xf);
         if app.tool == Tool::Move {
             // A gradient fill layer's handles take the pointer from the Move tool.
-            if !crate::fillhandles::input(&response, ui, app, xf)
+            if !crate::animui::motion_path_input(&response, ui, app, xf)
+                && !crate::fillhandles::input(&response, ui, app, xf)
                 && !crate::flarehandle::input(&response, ui, app, xf)
             {
                 crate::mover::input(&response, ui, app, xf);
@@ -407,6 +410,9 @@ fn show_canvas(ui: &mut egui::Ui, app: &mut Ui) {
         }
         if text_started {
             // Started above; nothing else this frame.
+        } else if app.tool == Tool::Text && app.eyedropper.text_pick {
+            // A pick of the text colour: the click samples, the caret stays where it is.
+            crate::eyedropper::input(&response, ui, app, xf);
         } else if app.tool == Tool::Text {
             crate::textui::canvas_input(&response, ui, app, xf);
         } else if app.tool == Tool::TextOnPath {
@@ -434,6 +440,8 @@ fn show_canvas(ui: &mut egui::Ui, app: &mut Ui) {
             Tool::Knife => crate::pathops2ui::knife_input(&response, ui, app, xf),
             Tool::Scissors => crate::pathops2ui::scissors_input(&response, ui, app, xf),
             Tool::QuickSelect => crate::quickselui::input(&response, ui, app, xf),
+            Tool::Pin => crate::animui::rig::pin_input(&response, ui, app, xf),
+            Tool::Bone => crate::animui::rig::bone_input(&response, ui, app, xf),
             _ => {}
         }
         if !matches!(app.tool, Tool::Perspective | Tool::MeshWarp) {
@@ -513,6 +521,7 @@ fn show_canvas(ui: &mut egui::Ui, app: &mut Ui) {
                 cell_px: 12.0 * ppp,
                 exposure_ev: if app.doc.is_float() { app.hdr_ev } else { 0.0 },
             },
+            scene: app.doc.scene_view(),
         },
     ));
     if !app.has_artboards() {
@@ -539,6 +548,7 @@ fn show_canvas(ui: &mut egui::Ui, app: &mut Ui) {
         crate::mover::draw_frame(&painter, app, xf);
         crate::fillhandles::draw(&painter, app, xf);
         crate::flarehandle::draw(&painter, app, xf);
+        crate::animui::draw_motion_path(&painter, app, xf);
     }
     crate::freexf::draw(&painter, app, xf);
     crate::xfbox::draw_rotate_hint(&painter, app.rotate_hint);
@@ -558,19 +568,16 @@ fn show_canvas(ui: &mut egui::Ui, app: &mut Ui) {
     if app.tool == Tool::Patch {
         crate::patchui::draw(&painter, app, xf);
     }
-    crate::exportui::draw(
-        &painter,
-        app,
-        xf,
-        app.tool == Tool::Slice || app.persona == crate::Persona::Export,
-    );
+    crate::exportui::draw(&painter, app, xf, app.tool == Tool::Slice);
     crate::vectorui::draw_overlay(&painter, ui, app, xf);
     crate::builderui::draw(&painter, app, xf);
     crate::pathtool::draw(&painter, app, xf);
     crate::pathops2ui::draw(&painter, app, xf);
     crate::arrangeui::draw(&painter, app, xf);
+    crate::memeui::draw(&painter, app, xf);
     crate::quickselui::draw(&painter, app, xf);
-    if app.tool == Tool::Eyedropper {
+    crate::animui::rig::draw(&painter, app, xf);
+    if app.tool == Tool::Eyedropper || (app.tool == Tool::Text && app.eyedropper.text_pick) {
         crate::eyedropper::draw(&painter, ui, app, xf);
     }
     crate::rulers::draw_guides(&painter, ui, app, xf);
@@ -606,6 +613,8 @@ fn show_canvas(ui: &mut egui::Ui, app: &mut Ui) {
             | Tool::Knife
             | Tool::Scissors
             | Tool::QuickSelect
+            | Tool::Pin
+            | Tool::Bone
     ) && response.hovered()
     {
         ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Crosshair);
@@ -734,7 +743,12 @@ pub(crate) fn dab_for(
     brush: &nvp_raster::Brush,
     p: &crate::tablet::PenPoint,
 ) -> nvp_raster::Brush {
-    let b = crate::tablet::pressure_brush(brush, p.pressure, s.pen_size, s.pen_flow, s.pen_curve);
+    let b = crate::tablet::pressure_brush(
+        brush,
+        p.pressure,
+        s.pen_size.then_some(&s.pen_size_curve),
+        s.pen_flow.then_some(&s.pen_flow_curve),
+    );
     crate::tablet::tilt_brush(&b, p.tilt, s.pen_tilt)
 }
 
@@ -797,18 +811,24 @@ fn paint_input(response: &Response, ui: &egui::Ui, app: &mut Ui, xf: Xf) {
     use crate::shiftline::LineKind;
     let painting_tool = matches!(app.tool, Tool::Brush | Tool::Eraser);
     let pen_down = app.stylus.near && app.stylus.down && response.is_pointer_button_down_on();
-    let busy = app.stroke.is_some() || app.mask_stroke.is_some();
+    let busy = app.stroke.is_some() || app.mask_stroke.is_some() || app.quick_mask_stroking();
     let primary_down = pen_down
         || response.dragged_by(PointerButton::Primary)
         || response.clicked_by(PointerButton::Primary)
         || (busy && pen_tail(app, ui));
     let mods = ui.input(|i| i.modifiers);
 
-    // Quick mask mode: the brush adds to the selection, the eraser takes away.
+    // Quick mask mode: the brush adds to the selection, the eraser (or the pen's eraser end)
+    // takes away. A stroke that ends where it started fills its inside (`quickloop.rs`).
     if app.quick_mask.is_some() {
         if painting_tool && primary_down {
             let brush = app.brush;
-            let value = if app.tool == Tool::Eraser { 0 } else { 255 };
+            let erase = app.tool == Tool::Eraser || (app.stylus.near && app.stylus.eraser);
+            let value = if erase { 0 } else { 255 };
+            if !app.quick_mask_stroking() {
+                let copies = app.quick_mask_symmetry();
+                app.quick_mask_begin_stroke(xf.zoom, copies);
+            }
             let settings = app.settings.clone();
             for p in stroke_points(app, ui) {
                 let (x, y) = xf.to_doc(p.pos);
@@ -887,18 +907,32 @@ fn paint_input(response: &Response, ui: &egui::Ui, app: &mut Ui, xf: Xf) {
     }
     finish_mask_stroke(app);
 
-    let target = app.editable_pixel_layer();
-    if target.is_none()
-        && painting_tool
-        && primary_down
-        && app.selected_smart().is_some()
-        && ui.input(|i| i.pointer.primary_pressed())
-    {
-        app.message = Some(
-            "This is a smart object: edit its contents or rasterise it (Layer > Smart Object) to \
-             paint on it"
-                .into(),
-        );
+    // Where the paint goes. A Brush stroke with a layer selected that cannot take paint (a
+    // shape, text, table, picture frame, group, adjustment, or nothing) starts a new pixel
+    // layer above it; the selected layer is never turned into pixels for painting.
+    // A frame layer (or one of its cels): the paint goes into the cel at the playhead.
+    if painting_tool && primary_down && app.stroke.is_none() {
+        app.anim_cel_paint_redirect();
+    }
+    let mut target = match app.paint_target() {
+        crate::paintlayer::PaintTarget::Layer(id) => Some(id),
+        _ => None,
+    };
+    let starting = painting_tool && primary_down && app.stroke.is_none();
+    if starting && target.is_none() {
+        match app.paint_target() {
+            crate::paintlayer::PaintTarget::Blocked(why) => app.message = Some(why),
+            _ if app.tool == Tool::Brush && !(app.stylus.near && app.stylus.eraser) => {
+                target = app.start_paint_on_new_layer();
+            }
+            _ => {
+                app.message = Some(
+                    "The eraser works on pixel layers: select one, or rasterise this layer \
+                     first (Layer menu)"
+                        .into(),
+                );
+            }
+        }
     }
     if let Some(layer) = target
         && painting_tool
@@ -1021,8 +1055,10 @@ fn selection_input(response: &Response, ui: &egui::Ui, app: &mut Ui, xf: Xf) {
 
     match app.tool {
         Tool::Marquee => {
+            // The corner is where the button went down, not where egui noticed the drag
+            // (that is one drag threshold, or one fast mouse step, later).
             if response.drag_started_by(PointerButton::Primary)
-                && let Some(p) = ui.input(|i| i.pointer.interact_pos())
+                && let Some(p) = ui.input(|i| i.pointer.press_origin().or(i.pointer.interact_pos()))
             {
                 let d = to_doc(p);
                 app.marquee_drag = Some(MarqueeDrag {
@@ -1071,6 +1107,15 @@ fn selection_input(response: &Response, ui: &egui::Ui, app: &mut Ui, xf: Xf) {
             }
         }
         Tool::Lasso => {
+            if response.drag_started_by(PointerButton::Primary)
+                && app.lasso_points.is_empty()
+                && let Some(p) = ui.input(|i| i.pointer.press_origin())
+            {
+                // The loop starts where the button went down, and the keys held now decide how
+                // it combines (letting go of Shift before the button changes nothing).
+                app.lasso_points.push(to_doc(p));
+                app.lasso_op = select_op(modifiers);
+            }
             if response.dragged_by(PointerButton::Primary)
                 && let Some(p) = ui.input(|i| i.pointer.interact_pos())
             {
@@ -1083,10 +1128,18 @@ fn selection_input(response: &Response, ui: &egui::Ui, app: &mut Ui, xf: Xf) {
                 }
             }
             if response.drag_stopped() {
-                let points = std::mem::take(&mut app.lasso_points);
+                let mut points = std::mem::take(&mut app.lasso_points);
+                // Where the button came up is part of the loop (a fast flick can end between
+                // two drag frames).
+                if let Some(p) = ui.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos())) {
+                    let d = to_doc(p);
+                    if points.last().is_some_and(|l| *l != d) {
+                        points.push(d);
+                    }
+                }
                 if points.len() >= 3 {
                     let shape = nvp_raster::lasso(w, h, &points);
-                    app.commit_selection(shape, select_op(modifiers), "Lasso selection");
+                    app.commit_selection(shape, app.lasso_op, "Lasso selection");
                 }
             }
             if response.clicked_by(PointerButton::Primary) {
@@ -1101,6 +1154,10 @@ fn selection_input(response: &Response, ui: &egui::Ui, app: &mut Ui, xf: Xf) {
             if x < 0.0 || y < 0.0 {
                 return;
             }
+            if app.tool == Tool::Fill {
+                app.flood_fill_at(x as u32, y as u32);
+                return;
+            }
             let Some(layer) = app.editable_pixel_layer().or(app.selected) else {
                 return;
             };
@@ -1108,11 +1165,7 @@ fn selection_input(response: &Response, ui: &egui::Ui, app: &mut Ui, xf: Xf) {
                 app.message = Some("Select a pixel layer first".into());
                 return;
             };
-            if app.tool == Tool::MagicWand {
-                app.commit_selection(region, select_op(modifiers), "Magic wand selection");
-            } else {
-                app.fill_region(Some(region), false, "Bucket fill");
-            }
+            app.commit_selection(region, select_op(modifiers), "Magic wand selection");
         }
         _ => {}
     }
@@ -1192,7 +1245,7 @@ fn draw_selection(painter: &egui::Painter, app: &mut Ui, xf: Xf) {
     }
 }
 
-fn finish_mask_stroke(app: &mut Ui) {
+pub(crate) fn finish_mask_stroke(app: &mut Ui) {
     if let Some(stroke) = app.mask_stroke.take()
         && let Some(mask) = app.doc.mask(stroke.rec.layer())
         && let Some(cmd) = stroke.rec.finish(mask)
@@ -1447,7 +1500,21 @@ fn draw_clone_source(painter: &egui::Painter, ui: &egui::Ui, app: &Ui, xf: Xf) {
 }
 
 pub(crate) fn finish_stroke(app: &mut Ui) {
+    let painted = app.stroke.as_ref().map(|s| s.rec.layer());
+    let before = app.history.state_id();
+    finish_stroke_steps(app);
+    // A stroke on one cel only changes the frames that show it (RAM preview keeps the rest).
+    if let Some(layer) = painted
+        && app.history.state_id() != before
+    {
+        app.ram_preview_note_cel_edit(layer);
+    }
+}
+
+fn finish_stroke_steps(app: &mut Ui) {
     let room = app.paint_room.take();
+    let made = app.paint_made_layer.take();
+    let painted = app.stroke.as_ref().map(|s| s.rec.layer());
     let mut recorded = false;
     if let Some(stroke) = app.stroke.take()
         && let Some(img) = app.doc.pixels(stroke.rec.layer())
@@ -1456,26 +1523,37 @@ pub(crate) fn finish_stroke(app: &mut Ui) {
         app.history.record(Box::new(cmd));
         recorded = true;
     }
-    // The room made for the stroke and the stroke are one step; room for a stroke that painted
-    // nothing is given back.
-    let Some(after) = room else {
+    // What was made ready for the stroke (a new layer, room on the layer) and the stroke are
+    // one step; what was made for a stroke that painted nothing is given back.
+    let Some(before) = room else {
         return;
     };
-    if app.history.len() != after + usize::from(recorded) {
+    let len = app.history.len();
+    let Some(extra) = len
+        .checked_sub(before + usize::from(recorded))
+        .filter(|n| *n > 0)
+    else {
         return;
-    }
+    };
     if recorded {
-        let steps = app.history.take_last(2);
+        let steps = app.history.take_last(extra + 1);
         let label = steps
             .last()
             .map_or_else(|| "Paint".to_string(), |c| c.label().to_string());
         app.history
             .record(Box::new(nvp_core::Batch::applied(label, steps)));
+        if let (Some(previous), Some(layer)) = (made, painted) {
+            app.note_paint_layer(layer, previous);
+        }
     } else {
-        for mut step in app.history.take_last(1) {
+        for mut step in app.history.take_last(extra).into_iter().rev() {
             if let Err(e) = step.revert(&mut app.doc) {
-                eprintln!("could not give back the room made for a stroke: {e}");
+                eprintln!("could not give back what was made for a stroke: {e}");
             }
+        }
+        if let Some(previous) = made {
+            app.selected = previous.filter(|&id| app.doc.layer(id).is_some());
+            app.message = None;
         }
     }
 }
@@ -1488,8 +1566,11 @@ pub(crate) fn make_paint_room(app: &mut Ui, layer: nvp_core::LayerId) {
     let Some(cmd) = nvp_core::ExtendLayer::for_canvas(&app.doc, layer) else {
         return;
     };
+    let before = app.history.len();
     match app.history.execute(Box::new(cmd), &mut app.doc) {
-        Ok(()) => app.paint_room = Some(app.history.len()),
+        Ok(()) => {
+            app.paint_room.get_or_insert(before);
+        }
         Err(e) => eprintln!("could not make room on the layer: {e}"),
     }
 }

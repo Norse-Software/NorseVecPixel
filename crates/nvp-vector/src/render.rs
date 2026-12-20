@@ -419,7 +419,7 @@ fn straight_alpha(premultiplied: &[u8]) -> Vec<u8> {
 /// The pixel box (x0, y0, x1, y1, end exclusive) [`render`] draws for this shape without a clip:
 /// the outline's bounds plus the room its strokes need. `None` for a shape with nothing to draw.
 pub fn pixel_bounds(data: &VectorData) -> Option<(i32, i32, i32, i32)> {
-    let mut data = data.clone();
+    let mut data = data.expanded().into_owned();
     data.sanitize();
     let b = bounds(&data)?;
     let m = margin(&data);
@@ -452,7 +452,7 @@ pub fn render_with(
     clip: Option<(i32, i32, i32, i32)>,
     backend: Backend,
 ) -> Result<Rendered, VectorError> {
-    let mut data = data.clone();
+    let mut data = data.expanded().into_owned();
     data.sanitize();
     let b = bounds(&data).ok_or(VectorError::Empty)?;
     let m = margin(&data);
@@ -1036,6 +1036,7 @@ mod tests {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         }
     }
 

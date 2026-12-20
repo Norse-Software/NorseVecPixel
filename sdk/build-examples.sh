@@ -5,7 +5,7 @@ set -e
 cd "$(dirname "$0")"
 cargo build --release --target wasm32-unknown-unknown
 out=../dist/plugins
-for p in warm-tint number-layers; do
+for p in warm-tint number-layers star-ring; do
   mkdir -p "$out/$p"
   cp "target/wasm32-unknown-unknown/release/$(echo "$p" | tr - _).wasm" "$out/$p/"
   cp "examples/$p/manifest.json" "$out/$p/"

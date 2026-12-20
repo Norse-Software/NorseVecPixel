@@ -1,0 +1,23 @@
+{
+  "format": "norsevecpixel-plugin",
+  "manifest_version": 2,
+  "id": "star-ring",
+  "name": "Star Ring",
+  "version": "1.0.0",
+  "description": "Example of interface version 2 written with the Rust SDK: puts a ring of editable stars round the selection (or the middle of the page), using the program's own shape commands.",
+  "author": "Norse Software",
+  "wasm": "star_ring.wasm",
+  "permissions": ["edit"],
+  "commands": [
+    {
+      "id": "ring",
+      "name": "Ring of stars",
+      "description": "Draws stars in a circle, each one an editable shape, as one undo step.",
+      "reads": ["contents"],
+      "params": [
+        {"id": "count", "label": "Stars", "type": "int", "min": 3, "max": 60, "default": 12},
+        {"id": "size", "label": "Star size", "type": "float", "min": 4, "max": 400, "default": 40}
+      ]
+    }
+  ]
+}

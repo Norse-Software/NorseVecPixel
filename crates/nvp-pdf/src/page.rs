@@ -169,6 +169,9 @@ fn mixes(doc: &Document, id: LayerId) -> bool {
             || l.effects.as_ref().is_some_and(|e| !e.is_identity())
             // A live group combines its children by a statistic: only a picture can show it.
             || l.group_mode.is_live()
+            // 3D layers (perspective, depth order, light) and motion blur, cameras and lights:
+            // the compositor's picture.
+            || l.space.as_ref().is_some_and(|s| !s.is_plain())
     })
 }
 
@@ -417,16 +420,23 @@ fn draw_leaf(pc: &mut PageCtx, id: LayerId) {
     let doc = pc.ctx.doc;
     let Some(layer) = doc.layer(id) else { return };
     let eff = doc.display_transform(id);
+    // Shapes, text and tables written as vectors are placed from the layer's own grid (the
+    // picture shown can be a sharper one drawn larger, see `nvp_core::sharp`).
+    let own = if doc.warp(id).is_some() {
+        eff
+    } else {
+        doc.effective_transform(id)
+    };
     let opacity = layer.opacity.clamp(0.0, 1.0);
     if let Some(v) = doc.vector(id)
-        && crate::draw::shape(pc, v, eff, opacity)
+        && crate::draw::shape(pc, v, own, opacity)
     {
         return;
     }
-    if doc.text(id).is_some() && crate::draw::text(pc, id, eff, opacity) {
+    if doc.text(id).is_some() && crate::draw::text(pc, id, own, opacity) {
         return;
     }
-    if doc.table(id).is_some() && crate::draw::table(pc, id, eff, opacity) {
+    if doc.table(id).is_some() && crate::draw::table(pc, id, own, opacity) {
         return;
     }
     if doc.smart(id).is_some() {
@@ -553,22 +563,26 @@ pub(crate) fn write_page(
         crop_marks(&mut pc.content, trim, view, k, margin);
     }
     let annots = links(&mut pc, view, k, margin, index);
-    let Resources {
-        images,
-        gs,
-        spaces,
-        patterns,
-        masks,
-        fonts,
-    } = std::mem::take(&mut pc.res);
+    let res_all = std::mem::take(&mut pc.res);
     let bytes = std::mem::replace(&mut pc.content, Content::new()).finish();
     let packed = pic::deflate(&bytes);
     let ctx = pc.ctx;
+    let media = PdfRect::new(0.0, 0.0, vw + 2.0 * margin, vh + 2.0 * margin);
+    if ctx.form_mode {
+        // Imposition: the page becomes a form that the sheets place.
+        ctx.forms
+            .push((page_id, vw + 2.0 * margin, vh + 2.0 * margin));
+        let mut form = ctx.pdf.form_xobject(page_id, &packed);
+        form.bbox(media);
+        form.filter(Filter::FlateDecode);
+        write_resources(form.resources(), &res_all);
+        form.finish();
+        return Ok(());
+    }
     ctx.pdf
         .stream(content_id, &packed)
         .filter(Filter::FlateDecode);
 
-    let media = PdfRect::new(0.0, 0.0, vw + 2.0 * margin, vh + 2.0 * margin);
     let (tx0, ty0) = (
         margin + (trim.x0 - view.x0) * k,
         margin + (view.y1 - trim.y1) * k,
@@ -589,48 +603,52 @@ pub(crate) fn write_page(
     if !annots.is_empty() {
         page.annotations(annots.iter().copied());
     }
-    let mut res = page.resources();
-    if !images.is_empty() {
+    write_resources(page.resources(), &res_all);
+    page.finish();
+    Ok(())
+}
+
+/// Writes the resource dictionary of a page or form.
+pub(crate) fn write_resources(mut res: pdf_writer::writers::Resources, r: &Resources) {
+    if !r.images.is_empty() {
         let mut x = res.x_objects();
-        for (i, r) in images.iter().enumerate() {
+        for (i, r) in r.images.iter().enumerate() {
             x.pair(Name(format!("Im{i}").as_bytes()), *r);
         }
         x.finish();
     }
-    if !gs.is_empty() || !masks.is_empty() {
+    if !r.gs.is_empty() || !r.masks.is_empty() {
         let mut g = res.ext_g_states();
-        for (i, (_, _, _, r)) in gs.iter().enumerate() {
+        for (i, (_, _, _, r)) in r.gs.iter().enumerate() {
             g.pair(Name(format!("Gs{i}").as_bytes()), *r);
         }
-        for (i, r) in masks.iter().enumerate() {
+        for (i, r) in r.masks.iter().enumerate() {
             g.pair(Name(format!("Sm{i}").as_bytes()), *r);
         }
         g.finish();
     }
-    if !spaces.is_empty() {
+    if !r.spaces.is_empty() {
         let mut c = res.color_spaces();
-        for (i, r) in spaces.iter().enumerate() {
+        for (i, r) in r.spaces.iter().enumerate() {
             c.pair(Name(format!("Cs{i}").as_bytes()), *r);
         }
         c.finish();
     }
-    if !patterns.is_empty() {
+    if !r.patterns.is_empty() {
         let mut p = res.patterns();
-        for (i, r) in patterns.iter().enumerate() {
+        for (i, r) in r.patterns.iter().enumerate() {
             p.pair(Name(format!("Pt{i}").as_bytes()), *r);
         }
         p.finish();
     }
-    if !fonts.is_empty() {
+    if !r.fonts.is_empty() {
         let mut f = res.fonts();
-        for (i, r) in fonts.iter().enumerate() {
+        for (i, r) in r.fonts.iter().enumerate() {
             f.pair(Name(format!("Ft{i}").as_bytes()), *r);
         }
         f.finish();
     }
     res.finish();
-    page.finish();
-    Ok(())
 }
 
 /// Link annotations for the layers with a link that reach the page (PDF/X allows none). The
@@ -661,10 +679,19 @@ fn links(pc: &mut PageCtx, view: Rect, k: f32, margin: f32, index: usize) -> Vec
             continue;
         }
         let target = match &link {
-            nvp_core::Link::Page(n) => match pc.ctx.page_ids.get((*n as usize).wrapping_sub(1)) {
-                Some(r) => Some(*r),
-                None => continue,
-            },
+            nvp_core::Link::Page(n) => {
+                // Pages of this document only: in a merged file every record is its own run.
+                let own = if doc.artboards().is_empty() {
+                    1
+                } else {
+                    doc.artboards().len()
+                };
+                let at = (*n as usize).wrapping_sub(1);
+                match pc.ctx.page_ids.get(pc.ctx.page_base + at) {
+                    Some(r) if at < own => Some(*r),
+                    _ => continue,
+                }
+            }
             nvp_core::Link::Web(_) => None,
         };
         let rect = PdfRect::new(

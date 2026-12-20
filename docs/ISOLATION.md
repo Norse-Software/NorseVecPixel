@@ -21,7 +21,7 @@ The risky readers, and the PSD and OpenRaster writers, run in a CHILD PROCESS.
 ```
 
 * **The seam** is `crates/nvp-ui/src/guardio.rs`: `read_picture`, `read_svg_picture`,
-  `read_svg_shapes`, `read_layered` (PSD, OpenRaster, KRA), `read_merged` (flat ORA/KRA),
+  `read_svg_shapes`, `read_svg_shapes_fitted`, `read_layered` (PSD, OpenRaster, KRA), `read_merged` (flat ORA/KRA),
   `read_raw_preview` and `write_layered` (PSD, ORA). Each one runs the child when isolation is on
   and is the old guarded in-process read otherwise.
 * **The child** is the same program, `norsevecpixel --isolated ...`, handled first thing in
@@ -56,6 +56,13 @@ is a PROBE: it runs the same import and throws the result away; only when that e
 does the program import the file itself. The readers are deterministic, so a file the child read
 within its limits does not stop the program; the price is reading the SVG twice (a large
 drawing with about a thousand shapes: a few tens of milliseconds more).
+
+Placing an SVG uses the job `svg-shapes-fit:<w>x<h>` (`guardio::read_svg_shapes_fitted`): the
+probe and the program's own import both parse the file ONCE with
+`nvp_io::svg_shapes::import_shapes_fitted`, which takes the placement scale from the drawing's
+size right after parsing and draws clip and mask pictures at it in the same pass (it used to be
+probe + import at 1x + import again at the placement scale = three parses). Without isolation it
+is one parse.
 
 ## When isolation is used
 
@@ -110,8 +117,12 @@ made new with mode 0600 and compared in constant time.
   have to rebuild exactly as the program has it.
 * Thumbnails, plugin formats (they already run in a WebAssembly sandbox with fuel and memory
   limits), RAW sensor decoding for the Develop window, smart-object `.nvp` contents, the agent's
-  SVG text (`layer_add_svg`) and the re-import of an SVG at a placement scale are in-process.
-* Place (File > Place, clipboard pictures) uses the isolated readers but waits on the UI thread.
+  SVG text (`layer_add_svg`) and the re-read of an SVG whose canvas changed size while it was
+  read in the background are in-process.
+* File > Place, dropped files and pasted file lists are read on a worker thread
+  (`crates/nvp-ui/src/placement.rs`) that waits for the child; a pasted clipboard PICTURE and the
+  agent API's `file_place` still wait on the UI thread. Cancel does not kill a child that is
+  reading; it ends by itself or at its time limit.
 * No network namespace: the readers never open the network (SVG links to other files or the web
   are not followed), but the child is not prevented from it.
 * Linux only (`/proc`); a stopped child shows its reason, but there is no "Stop" button for a

@@ -42,7 +42,6 @@ def _settings(agent_dir: Path, theme: str, ui_scale: float, look: str, layout: s
             "rulers_vector=0",
             "rulers_pixel=0",
             "rulers_layout=0",
-            "rulers_export=0",
             "",
         ]
     )

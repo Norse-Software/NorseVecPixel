@@ -20,6 +20,8 @@ pub struct Targets {
     pub ys: Vec<f32>,
     /// Distance between the fine grid lines, when snapping to the grid.
     pub grid: Option<f32>,
+    /// The neighbouring boxes for equal spacing (only while the Move tool drags layers).
+    pub spacing: Option<Spacing>,
 }
 
 /// The lines a drag snapped to, so they can be shown.
@@ -27,12 +29,14 @@ pub struct Targets {
 pub struct Hits {
     pub xs: Vec<f32>,
     pub ys: Vec<f32>,
+    /// Equal gaps a drag snapped to, drawn as measure lines.
+    pub gaps: Vec<Measure>,
 }
 
 impl Hits {
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.xs.is_empty() && self.ys.is_empty()
+        self.xs.is_empty() && self.ys.is_empty() && self.gaps.is_empty()
     }
 }
 
@@ -123,6 +127,288 @@ impl Targets {
         });
         ((dx.unwrap_or(0.0), dy.unwrap_or(0.0)), hits)
     }
+
+    /// Like `snap_box`, but on each axis an equal gap to the neighbours (`spacing`) wins over
+    /// a line when it is nearer. The y axis is worked out with the x result applied, so the
+    /// neighbours of the final place are measured.
+    pub fn snap_box_spaced(&self, b: Rect, tol: f32) -> ((f32, f32), Hits) {
+        let ((lx, ly), lines) = self.snap_box(b, tol);
+        let Some(sp) = &self.spacing else {
+            return ((lx, ly), lines);
+        };
+        // An equal gap is taken when it is nearer than the line, or lands on the same place
+        // (then both are shown). The flag says whether the line is kept.
+        let pick = |s: Option<SpacingSnap>, line: Option<f32>| match (s, line) {
+            (Some(s), Some(l)) if (s.offset - l).abs() < 1e-3 => (Some(s), true),
+            (Some(s), Some(l)) if s.offset.abs() < l.abs() => (Some(s), false),
+            (Some(_), Some(_)) => (None, true),
+            (s, l) => (s, l.is_some()),
+        };
+        let line_x = (!lines.xs.is_empty()).then_some(lx);
+        let line_y = (!lines.ys.is_empty()).then_some(ly);
+        let (sx, keep_x) = pick(sp.snap(shifted(b, 0.0, ly), tol, true), line_x);
+        let dx = sx.as_ref().map_or(lx, |s| s.offset);
+        let (sy, keep_y) = pick(sp.snap(shifted(b, dx, 0.0), tol, false), line_y);
+        let dy = sy.as_ref().map_or(ly, |s| s.offset);
+        let end = shifted(b, dx, dy);
+        let mut hits = Hits::default();
+        if keep_x {
+            hits.xs = lines.xs;
+        }
+        if keep_y {
+            hits.ys = lines.ys;
+        }
+        for s in sx.iter().chain(sy.iter()) {
+            hits.gaps.extend(s.measures(end));
+        }
+        ((dx, dy), hits)
+    }
+}
+
+fn shifted(b: Rect, dx: f32, dy: f32) -> Rect {
+    Rect {
+        x0: b.x0 + dx,
+        y0: b.y0 + dy,
+        x1: b.x1 + dx,
+        y1: b.y1 + dy,
+    }
+}
+
+/// Most neighbouring boxes looked at for equal spacing; beyond this the ones nearest to the
+/// dragged box are kept, so a drag over a huge document stays quick.
+pub const MAX_SPACING_BOXES: usize = 1500;
+/// How many boxes are tried, per box, when looking for its next neighbour along an axis.
+const MAX_PAIR_SCAN: usize = 64;
+/// Gaps smaller than this (canvas pixels) between two neighbours are not offered as a spacing
+/// to repeat: touching boxes are not a row with a gap.
+const MIN_GAP: f32 = 0.5;
+
+/// The boxes of the neighbouring objects and the gaps between neighbours that already exist,
+/// made once when a drag starts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spacing {
+    boxes: Vec<Rect>,
+    /// Pairs (left, right) of boxes next to each other along x that overlap in y.
+    pairs_x: Vec<(usize, usize)>,
+    /// Pairs (above, below) along y that overlap in x.
+    pairs_y: Vec<(usize, usize)>,
+}
+
+/// A measure line: the gap from `from` to `to` along x (or along y when `along_x` is false),
+/// drawn at `at` on the other axis. Canvas pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Measure {
+    pub along_x: bool,
+    pub from: f32,
+    pub to: f32,
+    pub at: f32,
+}
+
+impl Measure {
+    pub fn length(&self) -> f32 {
+        self.to - self.from
+    }
+}
+
+/// What an equal-spacing snap lined the box up with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SpacingKind {
+    /// Halfway between `l` (before) and `r` (after): the same gap on both sides.
+    Between { l: Rect, r: Rect },
+    /// After `l` with the gap from `a` to `b`.
+    After { l: Rect, a: Rect, b: Rect },
+    /// Before `r` with the gap from `a` to `b`.
+    Before { r: Rect, a: Rect, b: Rect },
+}
+
+/// An equal-spacing snap on one axis: how far to move, and what it lines up with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpacingSnap {
+    pub offset: f32,
+    along_x: bool,
+    kind: SpacingKind,
+}
+
+fn lo(r: &Rect, x: bool) -> f32 {
+    if x { r.x0 } else { r.y0 }
+}
+
+fn hi(r: &Rect, x: bool) -> f32 {
+    if x { r.x1 } else { r.y1 }
+}
+
+fn mid(r: &Rect, x: bool) -> f32 {
+    (lo(r, x) + hi(r, x)) / 2.0
+}
+
+/// Whether two boxes overlap on the axis across `x` (on y for x, on x for y).
+fn cross_overlap(a: &Rect, b: &Rect, x: bool) -> bool {
+    lo(a, !x) < hi(b, !x) && lo(b, !x) < hi(a, !x)
+}
+
+/// A box with finite, sane numbers in the right order.
+fn usable(r: &Rect) -> bool {
+    [r.x0, r.y0, r.x1, r.y1]
+        .iter()
+        .all(|v| v.is_finite() && v.abs() < 1e7)
+        && r.x0 <= r.x1
+        && r.y0 <= r.y1
+}
+
+impl SpacingSnap {
+    /// The measure lines to show with the box at its snapped place `m`.
+    pub fn measures(&self, m: Rect) -> Vec<Measure> {
+        let x = self.along_x;
+        let gap = |p: &Rect, q: &Rect| {
+            let (c0, c1) = (lo(p, !x).max(lo(q, !x)), hi(p, !x).min(hi(q, !x)));
+            let at = if c0 <= c1 {
+                (c0 + c1) / 2.0
+            } else {
+                (mid(p, !x) + mid(q, !x)) / 2.0
+            };
+            Measure {
+                along_x: x,
+                from: hi(p, x),
+                to: lo(q, x),
+                at,
+            }
+        };
+        match self.kind {
+            SpacingKind::Between { l, r } => vec![gap(&l, &m), gap(&m, &r)],
+            SpacingKind::After { l, a, b } => vec![gap(&a, &b), gap(&l, &m)],
+            SpacingKind::Before { r, a, b } => vec![gap(&m, &r), gap(&a, &b)],
+        }
+    }
+}
+
+impl Spacing {
+    /// The neighbours `boxes` (unusable ones, with numbers that are not finite or huge, are
+    /// dropped). More than `MAX_SPACING_BOXES`: the ones nearest to `near` are kept.
+    pub fn new(boxes: impl IntoIterator<Item = Rect>, near: Rect) -> Self {
+        let mut boxes: Vec<Rect> = boxes.into_iter().filter(usable).collect();
+        if boxes.len() > MAX_SPACING_BOXES {
+            let (cx, cy) = near.center();
+            let d = |r: &Rect| {
+                let (x, y) = r.center();
+                let d = (x - cx).abs() + (y - cy).abs();
+                if d.is_finite() { d } else { f32::MAX }
+            };
+            boxes.select_nth_unstable_by(MAX_SPACING_BOXES, |a, b| d(a).total_cmp(&d(b)));
+            boxes.truncate(MAX_SPACING_BOXES);
+        }
+        let pairs_x = Self::pairs(&boxes, true);
+        let pairs_y = Self::pairs(&boxes, false);
+        Spacing {
+            boxes,
+            pairs_x,
+            pairs_y,
+        }
+    }
+
+    /// How many boxes are looked at.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.boxes.len()
+    }
+
+    /// For each box, its nearest neighbour after it along the axis that overlaps it on the
+    /// other axis. At most `MAX_PAIR_SCAN` boxes are tried for each.
+    fn pairs(boxes: &[Rect], x: bool) -> Vec<(usize, usize)> {
+        let mut order: Vec<usize> = (0..boxes.len()).collect();
+        order.sort_by(|&a, &b| lo(&boxes[a], x).total_cmp(&lo(&boxes[b], x)));
+        let starts: Vec<f32> = order.iter().map(|&i| lo(&boxes[i], x)).collect();
+        let mut out = Vec::new();
+        for (i, a) in boxes.iter().enumerate() {
+            let first = starts.partition_point(|&s| s < hi(a, x) + MIN_GAP);
+            if let Some(&j) = order[first..]
+                .iter()
+                .take(MAX_PAIR_SCAN)
+                .find(|&&j| cross_overlap(a, &boxes[j], x))
+            {
+                out.push((i, j));
+            }
+        }
+        out
+    }
+
+    /// The equal-spacing snap of box `m` on one axis (`x`, else y) within `tol`, if any. Only
+    /// neighbours that overlap `m` on the other axis count.
+    pub fn snap(&self, m: Rect, tol: f32, x: bool) -> Option<SpacingSnap> {
+        if !(tol.is_finite() && tol >= 0.0) || !usable(&m) {
+            return None;
+        }
+        let w = hi(&m, x) - lo(&m, x);
+        let (m_lo, m_mid) = (lo(&m, x), mid(&m, x));
+        let mut before: Option<&Rect> = None;
+        let mut after: Option<&Rect> = None;
+        for b in self.boxes.iter().filter(|b| cross_overlap(b, &m, x)) {
+            if hi(b, x) <= m_lo + tol && mid(b, x) < m_mid {
+                if before.is_none_or(|p| hi(b, x) > hi(p, x)) {
+                    before = Some(b);
+                }
+            } else if lo(b, x) >= hi(&m, x) - tol
+                && mid(b, x) > m_mid
+                && after.is_none_or(|p| lo(b, x) < lo(p, x))
+            {
+                after = Some(b);
+            }
+        }
+        let mut best: Option<(f32, SpacingKind)> = None;
+        let mut offer = |target: f32, kind: SpacingKind| {
+            let off = target - m_lo;
+            if off.is_finite() && off.abs() <= tol && best.is_none_or(|(o, _)| off.abs() < o.abs())
+            {
+                best = Some((off, kind));
+            }
+        };
+        if let (Some(l), Some(r)) = (before, after)
+            && lo(r, x) - hi(l, x) >= w
+        {
+            offer(
+                (hi(l, x) + lo(r, x) - w) / 2.0,
+                SpacingKind::Between { l: *l, r: *r },
+            );
+        }
+        let pairs = if x { &self.pairs_x } else { &self.pairs_y };
+        for &(ia, ib) in pairs {
+            let (a, b) = (&self.boxes[ia], &self.boxes[ib]);
+            if !(cross_overlap(a, &m, x) && cross_overlap(b, &m, x)) {
+                continue;
+            }
+            let g = lo(b, x) - hi(a, x);
+            // A row before the box, ending at (or before) its neighbour before it.
+            if let Some(l) = before
+                && hi(b, x) <= hi(l, x)
+            {
+                offer(
+                    hi(l, x) + g,
+                    SpacingKind::After {
+                        l: *l,
+                        a: *a,
+                        b: *b,
+                    },
+                );
+            }
+            // A row after the box, starting at (or after) its neighbour after it.
+            if let Some(r) = after
+                && lo(a, x) >= lo(r, x)
+            {
+                offer(
+                    lo(r, x) - g - w,
+                    SpacingKind::Before {
+                        r: *r,
+                        a: *a,
+                        b: *b,
+                    },
+                );
+            }
+        }
+        best.map(|(offset, kind)| SpacingSnap {
+            offset,
+            along_x: x,
+            kind,
+        })
+    }
 }
 
 impl Ui {
@@ -140,6 +426,54 @@ impl Ui {
             }
         }
         out
+    }
+
+    /// The canvas boxes of the visible layers that can be snapped to, without the layers in
+    /// `exclude` and what is inside them (groups, adjustment and filter layers have no box of
+    /// their own here).
+    fn snap_layer_boxes(&self, exclude: &[LayerId]) -> Vec<Rect> {
+        let skip = self.with_descendants(exclude);
+        self.doc
+            .walk()
+            .into_iter()
+            .filter(|id| !skip.contains(id))
+            .filter(|&id| {
+                self.doc.layer(id).is_some_and(|l| {
+                    l.visible
+                        && !matches!(
+                            l.kind,
+                            LayerKind::Group | LayerKind::Adjustment | LayerKind::LiveFilter
+                        )
+                })
+            })
+            .filter_map(|id| self.canvas_bounds(id))
+            .collect()
+    }
+
+    /// The neighbours for equal spacing while `moving` (the box of the layers in `exclude`) is
+    /// dragged, or None when that kind of snapping is off. With artboards only the objects
+    /// on the artboard under the middle of the box count (or, off every artboard, the objects
+    /// off every artboard).
+    pub fn build_spacing(&self, exclude: &[LayerId], moving: Rect) -> Option<Spacing> {
+        let snap = &self.settings.aids.snap;
+        if !(snap.on && snap.to_spacing) {
+            return None;
+        }
+        let boxes = self.snap_layer_boxes(exclude);
+        let boxes: Vec<Rect> = if self.has_artboards() {
+            let pages: Vec<Rect> = self.pages().iter().map(|a| a.rect()).collect();
+            let board = |r: &Rect| {
+                let (x, y) = r.center();
+                pages
+                    .iter()
+                    .position(|p| x >= p.x0 && x <= p.x1 && y >= p.y0 && y <= p.y1)
+            };
+            let home = board(&moving);
+            boxes.into_iter().filter(|b| board(b) == home).collect()
+        } else {
+            boxes
+        };
+        Some(Spacing::new(boxes, moving))
     }
 
     /// The lines to snap to right now, without the layers in `exclude` (and what is inside
@@ -178,24 +512,9 @@ impl Ui {
             }
         }
         if snap.to_layers {
-            let skip = self.with_descendants(exclude);
-            for id in self.doc.walk() {
-                let Some(l) = self.doc.layer(id) else {
-                    continue;
-                };
-                if skip.contains(&id)
-                    || !l.visible
-                    || matches!(
-                        l.kind,
-                        LayerKind::Group | LayerKind::Adjustment | LayerKind::LiveFilter
-                    )
-                {
-                    continue;
-                }
-                if let Some(b) = self.canvas_bounds(id) {
-                    t.xs.extend([b.x0, (b.x0 + b.x1) / 2.0, b.x1]);
-                    t.ys.extend([b.y0, (b.y0 + b.y1) / 2.0, b.y1]);
-                }
+            for b in self.snap_layer_boxes(exclude) {
+                t.xs.extend([b.x0, (b.x0 + b.x1) / 2.0, b.x1]);
+                t.ys.extend([b.y0, (b.y0 + b.y1) / 2.0, b.y1]);
             }
         }
         if snap.to_grid && aids.grid {
@@ -263,6 +582,7 @@ mod tests {
             xs: vec![0.0, 100.0, 250.0],
             ys: vec![0.0, 80.0],
             grid: None,
+            spacing: None,
         }
     }
 
@@ -348,6 +668,257 @@ mod tests {
         let (p, hits) = none.snap_point((12.3, 45.6), 6.0);
         assert_eq!(p, (12.3, 45.6));
         assert!(hits.is_empty());
+    }
+
+    fn r(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
+        Rect { x0, y0, x1, y1 }
+    }
+
+    #[test]
+    fn a_box_between_two_neighbours_snaps_to_the_same_gap_on_both_sides() {
+        let sp = Spacing::new(
+            [r(0.0, 0.0, 100.0, 50.0), r(300.0, 0.0, 400.0, 50.0)],
+            r(0.0, 0.0, 1.0, 1.0),
+        );
+        // 60 wide: equal gaps of 70 put it at 170. It is at 166.
+        let s = sp
+            .snap(r(166.0, 10.0, 226.0, 40.0), 6.0, true)
+            .expect("snaps");
+        assert_eq!(s.offset, 4.0);
+        let m = s.measures(r(170.0, 10.0, 230.0, 40.0));
+        assert_eq!(m.len(), 2);
+        assert!(m.iter().all(|g| g.length() == 70.0 && g.along_x));
+        assert_eq!(
+            (m[0].from, m[0].to, m[1].from, m[1].to),
+            (100.0, 170.0, 230.0, 300.0)
+        );
+        assert_eq!(m[0].at, 25.0, "drawn in the middle of the shared height");
+        // Too far away, or the tolerance is zero.
+        assert!(sp.snap(r(150.0, 10.0, 210.0, 40.0), 6.0, true).is_none());
+        assert!(sp.snap(r(169.0, 10.0, 229.0, 40.0), 0.0, true).is_none());
+        // A neighbour that does not overlap on the other axis does not count.
+        let off = Spacing::new(
+            [r(0.0, 0.0, 100.0, 50.0), r(300.0, 100.0, 400.0, 150.0)],
+            r(0.0, 0.0, 1.0, 1.0),
+        );
+        assert!(off.snap(r(166.0, 10.0, 226.0, 40.0), 6.0, true).is_none());
+        // Vertically the same way.
+        let v = Spacing::new(
+            [r(0.0, 0.0, 50.0, 100.0), r(0.0, 300.0, 50.0, 400.0)],
+            r(0.0, 0.0, 1.0, 1.0),
+        );
+        let s = v
+            .snap(r(10.0, 172.0, 40.0, 232.0), 6.0, false)
+            .expect("snaps");
+        assert_eq!(s.offset, -2.0);
+        assert!(
+            s.measures(r(10.0, 170.0, 40.0, 230.0))
+                .iter()
+                .all(|g| !g.along_x)
+        );
+        // No room for the box between them: nothing.
+        let tight = Spacing::new(
+            [r(0.0, 0.0, 100.0, 50.0), r(130.0, 0.0, 200.0, 50.0)],
+            r(0.0, 0.0, 1.0, 1.0),
+        );
+        assert!(tight.snap(r(95.0, 10.0, 145.0, 40.0), 6.0, true).is_none());
+    }
+
+    #[test]
+    fn a_box_after_or_before_a_row_repeats_the_gap_of_the_row() {
+        // A row: 0..50, 80..130 (gap 30). A box of 50 after it belongs at 160; it is at 163.
+        let sp = Spacing::new(
+            [r(0.0, 0.0, 50.0, 40.0), r(80.0, 0.0, 130.0, 40.0)],
+            r(0.0, 0.0, 1.0, 1.0),
+        );
+        let s = sp
+            .snap(r(163.0, 5.0, 213.0, 35.0), 6.0, true)
+            .expect("after the row");
+        assert_eq!(s.offset, -3.0);
+        let m = s.measures(r(160.0, 5.0, 210.0, 35.0));
+        assert_eq!((m[0].from, m[0].to), (50.0, 80.0), "the gap of the row");
+        assert_eq!((m[1].from, m[1].to), (130.0, 160.0), "the new gap");
+        // Before the row: a box of 40 belongs at 0 - 30 - 40 = -70.
+        let s = sp
+            .snap(r(-68.0, 5.0, -28.0, 35.0), 6.0, true)
+            .expect("before the row");
+        assert_eq!(s.offset, -2.0);
+        // A row lower down (no overlap in y with the box) is not repeated.
+        let low = Spacing::new(
+            [
+                r(0.0, 200.0, 50.0, 240.0),
+                r(80.0, 200.0, 130.0, 240.0),
+                r(100.0, 0.0, 130.0, 40.0),
+            ],
+            r(0.0, 0.0, 1.0, 1.0),
+        );
+        assert!(low.snap(r(163.0, 5.0, 213.0, 35.0), 6.0, true).is_none());
+        // Of an equal gap between neighbours and a repeated gap, the nearer place wins.
+        let both = Spacing::new(
+            [
+                r(0.0, 0.0, 50.0, 40.0),
+                r(80.0, 0.0, 130.0, 40.0),
+                r(250.0, 0.0, 300.0, 40.0),
+            ],
+            r(0.0, 0.0, 1.0, 1.0),
+        );
+        // Between 130 and 250 a 50 wide box is at 165 with equal gaps; the row says 160.
+        let s = both
+            .snap(r(164.0, 5.0, 214.0, 35.0), 6.0, true)
+            .expect("snaps");
+        assert_eq!(
+            s.offset, 1.0,
+            "equal gaps at 165 are nearer than the row's 160"
+        );
+        let s = both
+            .snap(r(161.0, 5.0, 211.0, 35.0), 6.0, true)
+            .expect("snaps");
+        assert_eq!(s.offset, -1.0, "the row's 160 is nearer");
+    }
+
+    #[test]
+    fn overlapping_and_hostile_boxes_never_panic_or_give_nonsense() {
+        let near = r(0.0, 0.0, 1.0, 1.0);
+        // Boxes that overlap each other make no gap to repeat.
+        let sp = Spacing::new([r(0.0, 0.0, 100.0, 50.0), r(60.0, 0.0, 160.0, 50.0)], near);
+        assert!(sp.pairs_x.is_empty());
+        // A box lying over the dragged one is neither before nor after it.
+        let over = Spacing::new(
+            [r(0.0, 0.0, 1000.0, 1000.0), r(-200.0, 0.0, -100.0, 50.0)],
+            near,
+        );
+        assert!(over.snap(r(10.0, 10.0, 60.0, 40.0), 6.0, true).is_none());
+        // Numbers that are not finite or absurdly large are left out.
+        let bad = [
+            r(f32::NAN, 0.0, 10.0, 10.0),
+            r(0.0, 0.0, f32::INFINITY, 10.0),
+            r(1e30, 0.0, 2e30, 10.0),
+            r(50.0, 0.0, 10.0, 10.0),
+            r(0.0, 0.0, 100.0, 50.0),
+            r(300.0, 0.0, 400.0, 50.0),
+        ];
+        let sp = Spacing::new(bad, near);
+        assert_eq!(sp.len(), 2);
+        let m = r(166.0, 10.0, 226.0, 40.0);
+        assert!(sp.snap(m, f32::NAN, true).is_none());
+        assert!(sp.snap(m, -1.0, true).is_none());
+        assert!(sp.snap(m, f32::INFINITY, true).is_none());
+        assert!(sp.snap(r(f32::NAN, 0.0, 1.0, 1.0), 6.0, true).is_none());
+        assert!(
+            sp.snap(r(0.0, 0.0, f32::INFINITY, 1.0), 6.0, false)
+                .is_none()
+        );
+        assert!(Spacing::new([], near).snap(m, 6.0, true).is_none());
+        // Zero-size boxes and a zero-size dragged box.
+        let z = Spacing::new(
+            [
+                r(10.0, 10.0, 10.0, 10.0),
+                r(0.0, 0.0, 100.0, 50.0),
+                r(300.0, 0.0, 400.0, 50.0),
+            ],
+            near,
+        );
+        let _ = z.snap(r(200.0, 20.0, 200.0, 20.0), 6.0, true);
+        let _ = z.snap(r(200.0, 20.0, 200.0, 20.0), 6.0, false);
+    }
+
+    #[test]
+    fn many_neighbours_are_capped_and_stay_quick() {
+        let boxes: Vec<Rect> = (0..20_000)
+            .map(|i| {
+                let (x, y) = ((i % 200) as f32 * 30.0, (i / 200) as f32 * 30.0);
+                r(x, y, x + 20.0, y + 20.0)
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        // Dragged just right of the grid (its columns end at 5990).
+        let sp = Spacing::new(boxes, r(6000.0, 1500.0, 6020.0, 1520.0));
+        assert_eq!(sp.len(), MAX_SPACING_BOXES, "the nearest ones are kept");
+        assert!(sp.pairs_x.len() <= MAX_SPACING_BOXES && sp.pairs_y.len() <= MAX_SPACING_BOXES);
+        for i in 0..2000 {
+            let x = 5990.0 + (i % 20) as f32;
+            let _ = sp.snap(r(x, 1500.0, x + 20.0, 1520.0), 6.0, i % 2 == 0);
+        }
+        // The grid's rows have gaps of 10: a box after the last column repeats it at 6000.
+        let s = sp
+            .snap(r(6002.0, 1500.0, 6022.0, 1520.0), 6.0, true)
+            .expect("snaps");
+        assert_eq!(s.offset, -2.0);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "took {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn spaced_box_snapping_weighs_gaps_against_lines() {
+        let mut t = Targets {
+            xs: vec![171.0],
+            spacing: Some(Spacing::new(
+                [r(0.0, 0.0, 100.0, 50.0), r(300.0, 0.0, 400.0, 50.0)],
+                r(0.0, 0.0, 1.0, 1.0),
+            )),
+            ..Targets::default()
+        };
+        // The equal gap (at 170, 2 away) is nearer than the line at 171 (left edge 168: 3 away).
+        let ((dx, dy), hits) = t.snap_box_spaced(r(168.0, 10.0, 228.0, 40.0), 6.0);
+        assert_eq!((dx, dy), (2.0, 0.0));
+        assert!(hits.xs.is_empty(), "the line lost");
+        assert_eq!(hits.gaps.len(), 2);
+        // The line is nearer: the line wins, no gaps shown.
+        let ((dx, _), hits) = t.snap_box_spaced(r(172.0, 10.0, 232.0, 40.0), 6.0);
+        assert_eq!(dx, -1.0);
+        assert_eq!(hits.xs, vec![171.0]);
+        assert!(hits.gaps.is_empty());
+        // Both land on the same place: both are shown.
+        t.xs = vec![170.0];
+        let ((dx, _), hits) = t.snap_box_spaced(r(168.0, 10.0, 228.0, 40.0), 6.0);
+        assert_eq!(dx, 2.0);
+        assert_eq!((hits.xs.len(), hits.gaps.len()), (1, 2));
+        // Without spacing it is exactly `snap_box`.
+        t.spacing = None;
+        assert_eq!(
+            t.snap_box_spaced(r(168.0, 10.0, 228.0, 40.0), 6.0),
+            t.snap_box(r(168.0, 10.0, 228.0, 40.0), 6.0)
+        );
+    }
+
+    #[test]
+    fn spacing_neighbours_follow_the_switch_visibility_exclusion_and_artboards() {
+        let mut ui = Ui::new();
+        let add = |ui: &mut Ui, name: &str, x0: f32, x1: f32| {
+            ui.selected = None;
+            ui.add_shape(name, vec![nvp_vector::rectangle(x0, 100.0, x1, 160.0)]);
+            ui.selected.expect("shape")
+        };
+        let a = add(&mut ui, "a", 100.0, 200.0);
+        let b = add(&mut ui, "b", 400.0, 500.0);
+        let m = add(&mut ui, "m", 266.0, 326.0);
+        let moving = ui.canvas_bounds(m).expect("box");
+        let sp = ui.build_spacing(&[m], moving).expect("on by default");
+        assert_eq!(sp.len(), 2, "the dragged layer is left out");
+        let s = sp.snap(moving, 6.0, true).expect("between a and b");
+        assert_eq!(s.offset, 4.0);
+        // A hidden neighbour does not count.
+        ui.exec(nvp_core::SetVisible::new(b, false));
+        assert_eq!(ui.build_spacing(&[m], moving).expect("on").len(), 1);
+        ui.exec(nvp_core::SetVisible::new(b, true));
+        // Off with its own switch and with the master switch.
+        ui.settings.aids.snap.to_spacing = false;
+        assert!(ui.build_spacing(&[m], moving).is_none());
+        ui.settings.aids.snap.to_spacing = true;
+        ui.settings.aids.snap.on = false;
+        assert!(ui.build_spacing(&[m], moving).is_none());
+        ui.settings.aids.snap.on = true;
+        // With artboards only the neighbours on the artboard of the dragged box count.
+        ui.doc.set_artboards(vec![
+            nvp_core::Artboard::new("left", 0, 0, 350, 400),
+            nvp_core::Artboard::new("right", 350, 0, 400, 400),
+        ]);
+        let sp = ui.build_spacing(&[m], moving).expect("on");
+        assert_eq!(sp.len(), 1, "b is on the other artboard");
+        let _ = a;
     }
 
     fn ui_with_two_shapes() -> (Ui, LayerId, LayerId) {

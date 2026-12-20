@@ -78,6 +78,16 @@ pub fn text_layout_chain(
     frames: &[&nvp_core::FrameData],
     which: usize,
 ) -> Option<TextLayout> {
+    // Carets and clicks follow what is drawn: the fitted size when the frame fits its text.
+    let fitted = crate::fit::fitted(lib, data, frames);
+    let one;
+    let (data, frames): (&TextData, &[&nvp_core::FrameData]) = match &fitted {
+        Some((d, f)) => {
+            one = [f];
+            (d, &one)
+        }
+        None => (data, frames),
+    };
     Some(TextLayout {
         laid: crate::layout::lay_out(lib, data, frames)?,
         len: data.text.len(),
@@ -166,6 +176,11 @@ impl TextLayout {
     /// Some text does not fit into the frame (and is not shown).
     pub fn overflow(&self) -> bool {
         self.laid.overflow
+    }
+
+    /// How many lines the text is broken into (all frames).
+    pub fn line_count(&self) -> usize {
+        self.laid.paras.iter().map(|p| p.lay.len()).sum()
     }
 
     /// The frame of the chain that shows byte `index`.

@@ -16,6 +16,8 @@ members = [
     "crates/nvp-mcp",
     "crates/nvp-guard",
     "crates/nvp-update",
+    "crates/nvp-video",
+    "crates/nvp-i18n",
     "crates/nvp-ui",
     "crates/nvp-app",
     "crates/norse-textrender",
@@ -23,10 +25,10 @@ members = [
 ]
 default-members = ["crates/nvp-app"]
 # The plugin SDK and its examples build for WebAssembly, on their own.
-exclude = ["sdk"]
+exclude = ["sdk", "third_party/oxideav-prores"]
 
 [workspace.package]
-version = "26.12.2-alpha"
+version = "26.12.4-alpha"
 edition = "2024"
 license = "MIT"
 authors = ["Norse Software"]  # publisher and copyright holder: Norse Software (see LICENSE)
@@ -47,6 +49,8 @@ nvp-plugin = { path = "crates/nvp-plugin" }
 nvp-mcp = { path = "crates/nvp-mcp" }
 nvp-guard = { path = "crates/nvp-guard" }
 nvp-update = { path = "crates/nvp-update" }
+nvp-video = { path = "crates/nvp-video" }
+nvp-i18n = { path = "crates/nvp-i18n" }
 nvp-ui = { path = "crates/nvp-ui" }
 
 [workspace.lints.rust]

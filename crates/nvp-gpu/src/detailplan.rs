@@ -56,6 +56,9 @@ pub fn filter_scale_limit(f: &Filter) -> f32 {
         | Filter::Clarity { radius, .. } => below(MAX_BLUR, *radius),
         Filter::MotionBlur { length, .. } => below(400.0, *length),
         Filter::Stroke { width, .. } => below(MAX_STROKE_DETAIL, *width),
+        // The distance field is made at the target's own scale; its reach must stay within what
+        // the 16-bit coordinates and the pass count allow.
+        Filter::StickerOutline(s) => below(nvp_core::filter::MAX_STICKER_DETAIL, s.reach() + 0.5),
         // The smoothing blur, the region disc and the Kuwahara window grow with the camera; the
         // band thresholds do not depend on scale, so the magnified look matches 1x.
         Filter::Cutout { simplicity, .. } => below(
@@ -71,11 +74,25 @@ pub fn filter_scale_limit(f: &Filter) -> f32 {
         Filter::AddNoise { .. }
         | Filter::Vignette { .. }
         | Filter::ColorOverlay { .. }
+        | Filter::LumaToAlpha
+        | Filter::ColourTransform { .. }
         | Filter::GradientOverlay { .. }
         | Filter::PatternOverlay { .. } => f32::INFINITY,
         // The flare is a closed-form function of the canvas point, which the shader finds
         // through the camera: the same picture at any zoom.
         Filter::LensFlare(_) => f32::INFINITY,
+        // Library effects that are a function of the canvas point and the pixel itself
+        // (transitions by a map, generators, keys); the others move or sample pixels by canvas
+        // distances and are drawn on the canvas grid (below).
+        Filter::Fx(fx) => {
+            use nvp_core::FxKind::*;
+            match fx.kind {
+                Dissolve | LinearWipe | ShapeWipe | ClockWipe | LumaWipe | Ramp | FourColour
+                | Checkerboard | Grid | FractalNoise | Cells | Rays | ChromaKey | LumaKey
+                | ColourRangeKey => f32::INFINITY,
+                _ => 0.0,
+            }
+        }
         // Emboss looks at the next canvas pixels; ripple, twirl and spherize move pixels by
         // canvas distances the shader does not map back through the camera; median, lens blur,
         // pixelate, oil paint ... work on single canvas pixels.
@@ -121,7 +138,10 @@ pub(crate) fn to_coarse(factor: f32) -> Transform {
 pub fn is_behind_effect(f: &Filter) -> bool {
     matches!(
         f,
-        Filter::OuterGlow { .. } | Filter::DropShadow { .. } | Filter::Stroke { position: 0, .. }
+        Filter::OuterGlow { .. }
+            | Filter::DropShadow { .. }
+            | Filter::StickerOutline(_)
+            | Filter::Stroke { position: 0, .. }
     )
 }
 

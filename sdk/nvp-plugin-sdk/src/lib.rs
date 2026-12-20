@@ -1,4 +1,4 @@
-//! SDK for Norse Vecpixel plugins (interface version 1, see `docs/PLUGINS.md`).
+//! SDK for Norse Vecpixel plugins (interface version 2, see `docs/PLUGINS.md`).
 //!
 //! Implement [`Plugin`] for a type, then call `export_plugin!(TheType);` once. The macro writes
 //! the exported functions the program looks for (`nvp_abi_version`, `nvp_alloc`, `nvp_filter`,
@@ -12,7 +12,9 @@ pub mod ai;
 pub mod command;
 
 pub use abi::{Image, Picture};
-pub use command::{CommandInput, DocInfo, LayerInfo, LayerRef, Op, Reply};
+pub use command::{
+    Call, CommandInput, DocInfo, LayerInfo, LayerRef, Op, Pixels, Reply, SelectionMask,
+};
 
 /// What a plugin can do. Every method has a default that says "not supported", so a plugin
 /// writes only what its `manifest.json` declares. `index` is the position in the manifest list.

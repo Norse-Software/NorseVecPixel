@@ -19,6 +19,78 @@ const SOURCES: &[(&str, &str)] = &[
     ),
     ("personas", include_str!("../../../assets/help/personas.md")),
     (
+        "effects-and-animation",
+        include_str!("../../../assets/help/effects-and-animation.md"),
+    ),
+    (
+        "effects-first-minutes",
+        include_str!("../../../assets/help/effects-first-minutes.md"),
+    ),
+    (
+        "effects-timeline",
+        include_str!("../../../assets/help/effects-timeline.md"),
+    ),
+    (
+        "effects-graph",
+        include_str!("../../../assets/help/effects-graph.md"),
+    ),
+    (
+        "effects-motion-paths",
+        include_str!("../../../assets/help/effects-motion-paths.md"),
+    ),
+    (
+        "effects-masks",
+        include_str!("../../../assets/help/effects-masks.md"),
+    ),
+    (
+        "effects-text-animators",
+        include_str!("../../../assets/help/effects-text-animators.md"),
+    ),
+    (
+        "effects-time",
+        include_str!("../../../assets/help/effects-time.md"),
+    ),
+    (
+        "effects-templates",
+        include_str!("../../../assets/help/effects-templates.md"),
+    ),
+    (
+        "effects-library",
+        include_str!("../../../assets/help/effects-library.md"),
+    ),
+    (
+        "effects-3d",
+        include_str!("../../../assets/help/effects-3d.md"),
+    ),
+    (
+        "effects-rigging",
+        include_str!("../../../assets/help/effects-rigging.md"),
+    ),
+    (
+        "effects-render",
+        include_str!("../../../assets/help/effects-render.md"),
+    ),
+    (
+        "effects-audio",
+        include_str!("../../../assets/help/effects-audio.md"),
+    ),
+    (
+        "effects-lottie",
+        include_str!("../../../assets/help/effects-lottie.md"),
+    ),
+    (
+        "effects-memes",
+        include_str!("../../../assets/help/effects-memes.md"),
+    ),
+    (
+        "effects-examples",
+        include_str!("../../../assets/help/effects-examples.md"),
+    ),
+    (
+        "effects-expressions",
+        include_str!("../../../assets/help/effects-expressions.md"),
+    ),
+    (
         "layers-and-masks",
         include_str!("../../../assets/help/layers-and-masks.md"),
     ),
@@ -47,6 +119,7 @@ const SOURCES: &[(&str, &str)] = &[
         "text-and-typography",
         include_str!("../../../assets/help/text-and-typography.md"),
     ),
+    ("memes", include_str!("../../../assets/help/memes.md")),
     (
         "colour-and-lab",
         include_str!("../../../assets/help/colour-and-lab.md"),
@@ -56,12 +129,20 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../assets/help/export-and-slices.md"),
     ),
     (
+        "share-presets",
+        include_str!("../../../assets/help/share-presets.md"),
+    ),
+    (
         "files-and-formats",
         include_str!("../../../assets/help/files-and-formats.md"),
     ),
     (
         "raw-develop",
         include_str!("../../../assets/help/raw-develop.md"),
+    ),
+    (
+        "merging-pictures",
+        include_str!("../../../assets/help/merging-pictures.md"),
     ),
     (
         "shortcuts",
@@ -80,6 +161,7 @@ const SOURCES: &[(&str, &str)] = &[
         "agent-api",
         include_str!("../../../assets/help/agent-api.md"),
     ),
+    ("scripts", include_str!("../../../assets/help/scripts.md")),
     (
         "performance",
         include_str!("../../../assets/help/performance.md"),
@@ -381,7 +463,7 @@ pub const TOUR: [(&str, &str); 5] = [
     ),
     (
         "Personas and tools",
-        "The buttons at the top switch between Vector, Pixel, Layout and Export. Each shows the tools for that kind of work in the column on the left. Middle-click a tool for a description.",
+        "The buttons at the top switch between Vector, Pixel, Layout and Effects. Each shows the tools for that kind of work in the column on the left. Middle-click a tool for a description.",
     ),
     (
         "Layers and panels",
@@ -415,14 +497,31 @@ impl Ui {
             "shortcuts"
         } else if self.develop.is_some() {
             "raw-develop"
+        } else if self.pic_merge.open {
+            "merging-pictures"
         } else if self.cmd_palette.open {
             "command-palette"
         } else if self.ai.open {
             "ai-image"
+        } else if self.scripts.open {
+            "scripts"
         } else if self.sel_mask.is_some() {
             "select-and-mask"
         } else if self.free_xf.is_some() {
             "free-transform"
+        } else if self.render_queue.open {
+            "effects-render"
+        } else if self.persona == crate::persona::Persona::Effects {
+            use crate::animui::{BottomView, LibraryTab};
+            if self.anim.pro && self.anim.bottom == BottomView::Graph {
+                "effects-graph"
+            } else {
+                match self.anim.library {
+                    LibraryTab::Templates => "effects-templates",
+                    LibraryTab::Effects => "effects-library",
+                    _ => "effects-and-animation",
+                }
+            }
         } else {
             self.tool.help_topic()
         }
@@ -814,7 +913,7 @@ mod tests {
         assert!(!personas.contains("- **AI**"), "no AI persona on the page");
         assert!(personas.contains("topic:ai-image"));
         let tour = TOUR.iter().map(|(_, t)| *t).collect::<String>();
-        assert!(tour.contains("Vector, Pixel, Layout and Export"));
+        assert!(tour.contains("Vector, Pixel, Layout and Effects"));
         assert!(!tour.contains("AI and Export"));
         let ai = find("ai-image").expect("AI page").body;
         assert!(ai.contains("Layer > AI Image"));
@@ -854,6 +953,67 @@ mod tests {
         // The tour stays reachable by hand.
         ui.start_tour();
         assert_eq!(ui.help.tour, Some(0));
+    }
+
+    #[test]
+    fn the_effects_pages_are_all_registered_and_linked_from_the_hub() {
+        let hub = find("effects-and-animation").expect("hub").body;
+        let pages: Vec<_> = topics()
+            .iter()
+            .filter(|t| t.id.starts_with("effects-") && t.id != "effects-and-animation")
+            .collect();
+        assert!(pages.len() >= 15, "{} effects pages", pages.len());
+        for t in &pages {
+            assert!(
+                hub.contains(&format!("(topic:{})", t.id)),
+                "the hub does not link {}",
+                t.id
+            );
+            assert!(t.title.starts_with("Effects: "), "{}: {}", t.id, t.title);
+            assert!(t.body.lines().count() >= 15, "{} is too short", t.id);
+        }
+        // Every page can be found by a word from its title.
+        assert!(search("particle").iter().any(|h| h.id == "effects-library"));
+        assert!(search("shutter").iter().any(|h| h.id == "effects-3d"));
+        assert!(search("waveform").iter().any(|h| h.id == "effects-audio"));
+    }
+
+    #[test]
+    fn f1_in_the_effects_persona_opens_the_page_of_what_is_in_use() {
+        use crate::animui::{BottomView, LibraryTab};
+        let mut ui = Ui::demo();
+        ui.persona = crate::persona::Persona::Effects;
+        ui.anim.library = LibraryTab::Presets;
+        assert_eq!(ui.context_help_topic(), "effects-and-animation");
+        ui.anim.library = LibraryTab::Templates;
+        assert_eq!(ui.context_help_topic(), "effects-templates");
+        ui.anim.library = LibraryTab::Effects;
+        assert_eq!(ui.context_help_topic(), "effects-library");
+        ui.anim.pro = true;
+        ui.anim.bottom = BottomView::Graph;
+        assert_eq!(ui.context_help_topic(), "effects-graph");
+        ui.render_queue.open = true;
+        assert_eq!(ui.context_help_topic(), "effects-render");
+        ui.run_action(crate::keymap::Action::Help);
+        assert_eq!(ui.help.topic, "effects-render");
+    }
+
+    #[test]
+    fn the_effects_pages_use_neutral_words() {
+        // Other programs are described by what they do, never by name.
+        let banned = [
+            "after effects",
+            "premiere",
+            "photoshop",
+            "illustrator",
+            "figma",
+        ];
+        for t in topics().iter().filter(|t| t.id.starts_with("effects-")) {
+            let low = t.body.to_lowercase();
+            for b in banned {
+                assert!(!low.contains(b), "{} mentions {b}", t.id);
+            }
+        }
     }
 
     #[test]

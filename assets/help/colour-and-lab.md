@@ -16,6 +16,12 @@ Document > Colour Mode picks the output intent: RGB, Grey, CMYK with an ICC prof
 
 The Colour panel has a wheel, sliders in HSL, HSV, RGB and CMYK, hex, and Lab and LCh fields with a Delta E readout against a reference colour. Lab values outside sRGB are marked. Swatches keeps palettes and recent colours.
 
+## Your own palettes
+
+Swatches keeps your own named palettes. They are stored with the program's settings, not in a document, so the same palettes are there in every document and project. Pick one from the palette list of the Swatches panel (under **My palettes**, after the built-in Colors, Greys and Pastels). For your own palette the panel shows its name (type a new one to rename it) and the buttons **Add** (the current colour), **New**, **Duplicate**, **Delete** (asks first; the last palette stays) and **Reset** (the starter colours). Right-click a colour to remove it. The colour pickers everywhere show the chosen palette under its name, and the Eyedropper's Shift+click saves into it. The program remembers which palette you chose.
+
+A document's own colour groups (Swatches > Document colours) can be kept as a palette with **Save as palette** under the group.
+
 ## Colour buttons and codes
 
 Every colour in the program (text, shapes, layer effects such as Outer Glow or Drop Shadow, live filters, adjustments, fill layers) has the same colour button: a click opens the full picker with the wheel, boxes, sliders, tints, opacity where it applies, recent colours, your swatches and a palette, and an always shown `#RRGGBB` field. The change shows on the canvas while you pick and becomes one undo step when the picker closes, when you press `Enter` in the code field or click a swatch.
@@ -31,5 +37,14 @@ The Eyedropper averages a square of pixels in linear light and can read the whol
 ## Adjustments
 
 Adjustment layers include levels, curves, hue, colour balance, gradient map, channel mixer, selective colour and look-up tables (`.cube`). They work on displayed values; Exposure on a 32-bit document may exceed white.
+
+## Scene colour (32-bit documents)
+
+A 32-bit document holds linear light, so it can hold values far above white. Two settings say how those values are meant (Document > Colour Mode, section **Scene colour**):
+
+- **View**: how the screen shows them. **Standard** is the sRGB curve (above white clips), **Filmic** a soft curve over 16.5 stops (mid grey stays mid grey, highlights roll off), **Rec. 709** the curve of video monitors, **Rec. 2020 PQ** a preview of an HDR10 master (clipped at 1000 nits and scaled into the screen). **Exposure** brightens or darkens the view in stops; **Gamma** (under More) bends it last. The view is not an undo step and changes nothing in the picture; it is saved with the document, shown in the status bar (click it to open the window) and in View > View Transform.
+- **Working space** (under More): which primaries the linear values have: sRGB linear (the default), ACEScg (AP1, a wide gamut) or Rec. 2020 linear. With **Convert the pixels** on, a new working space keeps the colours; off, the numbers stay and are read as the new space.
+
+EXR, HDR and 32-bit TIFF files do not say their primaries: **Float files are read as** decides. An opened file takes it as the working space; a placed one is converted into the document's. Exported PNG, JPEG, TIFF and video frames go through the view; EXR and other float files keep the working values. The **Colour Transform** live filter carries the layers below from one working space to another.
 
 See [files and formats](topic:files-and-formats) for profiles on export.

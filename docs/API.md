@@ -172,6 +172,17 @@ Use the setting names with filter_add, filter_set, filter_apply and layer_set_ef
 
 No parameters.
 
+### `effect_list`
+
+List the effects library (transitions, generators, keys, distortions, particles) with their settings.
+
+Each effect has an id, a category, what it does and its settings (name, kind, range, default, choices). Use the ids with effect_add and the setting names with effect_add / effect_set. Every number setting can be animated with anim_key (property filter.N, N = its number in the list). Filter by category or by words.
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `category` | one of: transition, generate, keying, distort, stylise, particles | no | Only this category. |
+| `search` | text | no | Only effects whose name, id or description holds these words. |
+
 ### `gradient_preset_list`
 
 The gradient presets: built-in ones and the person's own.
@@ -239,6 +250,16 @@ Read a table: size, settings and the text of every cell.
 | Parameter | Type | Required | What |
 |---|---|---|---|
 | `layer` | layer | yes | The frame or table layer. |
+
+### `table_style_list`
+
+List the table styles of the document.
+
+A table style is a named look (lines, padding, header and banding fills, text look of header and body cells) that table_style_apply puts on a table.
+
+*needs an open document.*
+
+No parameters.
 
 ### `view_zoom_to`
 
@@ -318,6 +339,22 @@ Give any layer of the instance. Returns, for each shape or text of the master, t
 |---|---|---|---|
 | `layer` | layer | yes | An instance or a layer inside one. |
 
+### `swatch_palette_list`
+
+List the person's own swatch palettes and the chosen one.
+
+These palettes are kept in the program's configuration folder and are the same in every document (unlike the document's colour groups, see swatch_global_list). Each entry has the name and the number of colours.
+
+No parameters.
+
+### `swatch_palette_get`
+
+The colours of one of the person's swatch palettes.
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | no | The palette's name (case does not matter). Default: the chosen palette. |
+
 ### `layer_find`
 
 Find layers by part of the name and/or colour tag.
@@ -373,11 +410,41 @@ No parameters.
 
 Read the export presets, slices and what is exported by default.
 
-Presets and slices are exported by the Export persona; file_export writes one file directly.
+Presets and slices are exported by the Export panel (export_run); file_export writes one file directly.
 
 *needs an open document.*
 
 No parameters.
+
+### `data_merge_info`
+
+The loaded data source: columns, record count and the first records.
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `first` | integer 1..100000 | no | First record to list, counting from 1 (default 1); five are listed. |
+
+### `doc_variable_list`
+
+List the document variables.
+
+*needs an open document.*
+
+No parameters.
+
+### `doc_preflight`
+
+Check the document: missing fonts, low resolution, overset text, RGB in a CMYK job, bleed, empty frames, unknown fields.
+
+Every finding has a `kind` (missing_font, low_resolution, overset, rgb, no_bleed, empty_frame, unknown_field, setup), a `severity` (error or warning), the `layer` to select and the `page`. `setup` findings are those of pdf_preflight for the colour and standard given. Fonts and overset text are only checked once the fonts have loaded (`fonts_loaded`). With a data source loaded, {Column} placeholders with no column are reported.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `pdf_colour` | one of: rgb, gray, cmyk | no | The colours of the intended PDF. |
+| `pdf_standard` | one of: none, x1a, x4, a2b | no | The intended PDF standard. |
+| `pdf_bleed` | boolean | no | The intended PDF includes the bleed. |
 
 ### `font_list`
 
@@ -412,6 +479,14 @@ Returns the word with hyphens at the points the patterns of the language allow (
 | `min_word` | integer 4..40 | no | Shortest word that is hyphenated (default 6). |
 | `before` | integer 1..10 | no | Letters before the hyphen (default 2). |
 | `after` | integer 1..10 | no | Letters after the hyphen (default 3). |
+
+### `meme_templates`
+
+List the meme templates and caption styles.
+
+Answers templates (id, name, tags, size, style, source: layout, shipped or file; boxes = caption boxes in Tab order with id, role and placeholder; slots = picture slots with id) and styles (id, name). Built-in templates are layouts only: picture frames and caption boxes, no pictures. The open document's own caption boxes are in open (null when it is no meme).
+
+No parameters.
 
 ### `render_document`
 
@@ -489,6 +564,251 @@ With `query`, returns the topics that contain every word (topic id, title and a 
 Whether the open document is autosaved to its own file, and the last result.
 
 Answers enabled (the menu bar's Autosave switch), eligible (the document has a .nvp file of its own; only then can autosave be on), path, dirty, status (idle, saving, saved or failed), saved_at (HH:MM of the last save in this session) and error (the reason of a failed autosave).
+
+*needs an open document.*
+
+No parameters.
+
+### `meme_targets`
+
+List the share targets of meme_export and meme_batch with their size and byte limits.
+
+Each target has an id, a label, the file format, the size rule, the byte limit (if any), whether transparency is kept, a note, and `confirmed`: false means the figures are defaults that are not taken from the service's own rules, so check them before relying on them. WhatsApp wants a lossy WebP: the program writes a palette-quantised PNG of the right size and byte limit for it (no lossy WebP encoder is built in).
+
+No parameters.
+
+### `meme_animations`
+
+List the caption animations and the animated share targets.
+
+animations: id, label, what it does, whether it only suits text and whether it runs round and round (shake, pulse and wave end where they began, so a loop has no jump). targets: the animated share targets of meme_export_animated with the file kind, size rule, byte limit, longest length, most frames per second, whether transparency is kept, `available` (false when the machine lacks the encoder, with `unavailable` saying why) and `confirmed`: false means the figures are defaults, not taken from the service's own rules.
+
+No parameters.
+
+### `template_list`
+
+List the animation templates and the open template's settings.
+
+Answers templates (id, name, description, category, tags, size, length in seconds, source builtin or file, and params = the settings with id, label, kind text/picture/colour/number/duration/toggle, default, min, max and their target layers). category narrows the list to titles, lower-thirds, transitions, logo-reveals, social, slideshows or other; search keeps templates whose name, description or tags contain the words. open describes the open document's own template settings with their current values (null when it is no template).
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `category` | text | no | Only this category (its id). |
+| `search` | text | no | Words to look for in names, descriptions and tags. |
+
+### `anim_get`
+
+The timeline: frame rate, length, work area, playhead and every key.
+
+Answers fps, duration (seconds), frames (number of frames), work_start and work_end (frames, both included), loop, playhead (frame) and tracks: one entry per animated property with layer, prop, the value now and keys (frame, value, interpolation in and out, steps). Values: position and anchor in canvas pixels of the layer's parent, scale as factors (1 = 100 %), rotation and skew in degrees, opacity 0..1, colours as four numbers 0..1. Give layer to see only that layer's tracks.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | no | Only this layer's tracks. |
+
+### `render_frames`
+
+A contact sheet: small pictures of frames of the timeline side by side.
+
+Draws the frames with the exact reference renderer (the same on every machine) and returns one PNG with them in a grid, left to right and top to bottom, each at most cell pixels on its longer side. Give frames, or first, last and count (evenly spread; default the work area, 6 frames). At most 48 frames.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `frames` | list of numbers | no | The frames to show. |
+| `first` | integer 0..10000000 | no | First frame (default: work area start). |
+| `last` | integer 0..10000000 | no | Last frame (default: work area end). |
+| `count` | integer 1..48 | no | How many frames. |
+| `cell` | integer 32..512 | no | Longest side of each picture (default 192). |
+
+### `render_queue_list`
+
+The render queue: every job with its state, progress and time left.
+
+state is waiting, running, done, failed or cancelled; done and failed carry a message. frames_done / frames, fps (frames per second) and eta (seconds left) while running.
+
+No parameters.
+
+### `anim_keys_copy`
+
+Copy keys of a property (for anim_keys_paste).
+
+Copies the keys at frames (default: all keys of the property). Times are kept relative to the first copied key. Changes nothing.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `prop` | text | yes | The property (as anim_set). |
+| `frames` | list of numbers | no | Frames of the keys (default: all). |
+
+### `scene_get`
+
+The 3D scene now: camera, lights, 3D and motion-blurred layers in drawing order with their depth, blur samples and light.
+
+Changes nothing. depth is the distance in front of the camera of a 3D layer's anchor; samples is how many time samples its motion blur uses at the playhead (1 = none); shade is the light it receives (1 = unlit).
+
+*needs an open document.*
+
+No parameters.
+
+### `puppet_get`
+
+A layer's puppet: mesh size, pins (rest, place on the canvas, stiffness, reach, bone) and skin.
+
+Changes nothing.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+
+### `rig_get`
+
+Every bone: parent, joint and tip on the canvas, length and IK.
+
+Changes nothing.
+
+*needs an open document.*
+
+No parameters.
+
+### `modifier_list`
+
+The modifiers of a layer's tracks, with their settings by name.
+
+Changes nothing. Kinds this version does not know are listed with known=false.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+
+### `anim_cel_list`
+
+The exposure sheet of a frame layer.
+
+Every exposure: start frame, hold in frames, the cel (id and name) or blank, and which cel shows at the playhead.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The frame layer. |
+
+### `anim_precomp_list`
+
+The precomps (symbols): their instances and each instance's clock.
+
+For every symbol: id, name, master layer, instances with their clock (start frame, speed %, reverse, loop, length, freeze) and whether it is being edited.
+
+*needs an open document.*
+
+No parameters.
+
+### `anim_marker_list`
+
+Every marker: id, frame, duration, name, colour, layer.
+
+Sorted by time.
+
+*needs an open document.*
+
+No parameters.
+
+### `anim_marker_export`
+
+The timeline markers as SubRip subtitles or a chapter list (text).
+
+format srt: each marker is a subtitle until its end (its duration, else the next marker, else two seconds). chapters: one "HH:MM:SS.mmm Name" line per marker, with an Intro chapter at zero when the first marker is later. Layer markers are left out. Answers the text; anim_marker_write writes it to a file.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `format` | one of: srt, chapters | yes | srt or chapters. |
+
+### `view_transform_get`
+
+The working space and view transform of the open document.
+
+Answers float (whether the document is 32-bit, the only depth they apply to), working, transform, exposure, gamma and matrix (working values -> the linear values of the view's display primaries, three rows).
+
+*needs an open document.*
+
+No parameters.
+
+### `script_run`
+
+Run a script: many commands with variables, loops and conditions, in one call.
+
+A script is JSON: a list of statements. A call is {"name": "shape_add", "args": {...}, "as": "var", "try": true}; the others are {"let": {"x": 1}}, {"if": "x > 3", "then": [...], "else": [...]}, {"for": "i", "from": 1, "to": 10, "do": [...]}, {"for": "item", "in": "list", "do": [...]}, {"while": "cond", "do": [...]}, {"print": ...}, {"fail": ...}, {"break": true}, {"continue": true}. In args and let, a text starting with = is an expression ("=i * 20 + 5") and ${...} inside a text is replaced ("Star ${i}"); conditions and loop bounds are always expressions. Functions: len abs floor ceil round sqrt sin cos atan2 pi min max str num int range keys contains join split append get hex rand upper lower. Every command the script calls is checked against your groups like your own calls; tx_*, history_*, script_run, plugin_run and render_screenshot cannot be called from a script. The whole run is ONE undo step (inside your open transaction if there is one); when it fails, everything it did is undone unless keep=true. Answers ok, calls, steps, ms, printed (the last 200 lines), result (the variable result, if set), vars (when vars=true; values over 64 KB left out) and error.
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `script` | text | no | The script as JSON text (a list of statements, or {"name", "vars", "script"}). |
+| `saved` | text | no | Instead of script: the name of a script the person saved (script_list). |
+| `keep` | boolean | no | Keep what a failing script did instead of undoing it (default false). |
+| `keep_going` | boolean | no | A failing call does not stop the script (default false; use "try" on one call instead where you can). |
+| `max_calls` | integer 1..100000 | no | The most command calls (default 100000). |
+| `max_seconds` | integer 1..600 | no | The longest the script may run (default 60). The program does nothing else meanwhile. |
+| `vars` | boolean | no | Answer with all variables (default false). |
+
+### `script_check`
+
+Check a script without running it.
+
+Reads the script and checks that every command it calls exists. Answers ok, statements and commands (the commands it calls), or the first mistake with the number of the statement.
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `script` | text | yes | The script as JSON text. |
+
+### `script_list`
+
+The scripts the person saved (Plugins > Scripts).
+
+Answers the names of the saved scripts, to run with script_run saved=<name>, and the text of one when name is given.
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | no | A saved script whose text to answer with. |
+
+### `expression_get`
+
+A property's expression, whether it is on, its value now and any problem.
+
+Answers expression (or null), on, value (what the property shows at the playhead) and problem (a mistake, a missing layer, a cycle or a failure while running, with line and column for mistakes in the text).
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `prop` | text | yes | The property, as in anim_set: position, anchor, scale, rotation, skew, opacity, fill_opacity, filter/N, adjust/N, effect/<slot>/N, shape/fill_colour, text/size and the others anim_get lists. |
+
+### `expression_check`
+
+Check an expression without setting it.
+
+Answers ok, and either error (message, line, column) or reads (the layers it names, the properties it reads) and uses_time. Give prop to check it as an expression of that property (default position).
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `expression` | text | yes | The expression. |
+| `prop` | text | no | The property, as in anim_set: position, anchor, scale, rotation, skew, opacity, fill_opacity, filter/N, adjust/N, effect/<slot>/N, shape/fill_colour, text/size and the others anim_get lists. |
+
+### `expression_list`
+
+Every expression of the document with its problems.
+
+Answers expressions (layer, prop, expression, on, problem) and problems (all problems at the playhead).
 
 *needs an open document.*
 
@@ -796,7 +1116,7 @@ The rectangle is in canvas pixels and is cut to the canvas.
 
 Add a live adjustment layer (brightness, curves, hue ...).
 
-It changes what is below it and can be edited later with adjustment_set. Give only the settings that belong to the kind (adjustment_kinds). Returns its id.
+It changes what is below it and can be edited later with adjustment_set. Give only the settings that belong to the kind (adjustment_kinds). With a pixel selection the selection becomes its mask and is dropped (use_selection: false keeps it). Returns its id and whether it got a mask.
 
 *needs an open document, changes the document.*
 
@@ -805,6 +1125,7 @@ It changes what is below it and can be edited later with adjustment_set. Give on
 | `kind` | one of: brightness_contrast, exposure, levels, hue_saturation, black_and_white, invert, threshold, posterize, curves, color_balance, vibrance, gradient_map, channel_mixer, photo_filter, selective_colour, shadows_highlights, lut3d, lab_tone | yes | The adjustment. |
 | `target` | layer | no | The layer (or group) it should affect: it is put in a group with that layer so only it changes. Without it the new layer goes on top and affects everything below. |
 | `name` | text | no | Layer name. |
+| `use_selection` | boolean | no | Default true: a pixel selection becomes the new layer's mask and is dropped, in the same undo step (as in the program). false keeps the selection and adds no mask. |
 | `brightness` | number -100000..100000 | no | brightness_contrast: -1 to 1. |
 | `contrast` | number -100000..100000 | no | brightness_contrast: -1 to 1. |
 | `stops` | number -100000..100000 | no | exposure: -5 to 5 (each stop doubles the light). |
@@ -940,15 +1261,16 @@ Only the settings you give change.
 
 Add a live filter layer (blur, noise, glow, shadow ...).
 
-It filters what is below it and can be edited later with filter_set. Give only the settings that belong to the filter (filter_kinds). Returns its id.
+It filters what is below it and can be edited later with filter_set. Give only the settings that belong to the filter (filter_kinds). With a pixel selection the selection becomes its mask and is dropped (use_selection: false keeps it). Returns its id and whether it got a mask.
 
 *needs an open document, changes the document.*
 
 | Parameter | Type | Required | What |
 |---|---|---|---|
-| `filter` | one of: gaussian_blur, motion_blur, unsharp_mask, add_noise, pixelate, vignette, median, lens_blur, bloom, outer_glow, drop_shadow, inner_shade, color_overlay, stroke, gradient_overlay, pattern_overlay, satin, bevel, high_pass, emboss, ripple, twirl, spherize, dust_scratches, oil_paint, local_contrast, clarity, dehaze, cutout, lens_flare | yes | The filter. filter_kinds lists the settings of each. |
+| `filter` | one of: gaussian_blur, motion_blur, unsharp_mask, add_noise, pixelate, vignette, median, lens_blur, bloom, outer_glow, drop_shadow, inner_shade, color_overlay, stroke, gradient_overlay, pattern_overlay, satin, bevel, high_pass, emboss, ripple, twirl, spherize, dust_scratches, oil_paint, local_contrast, clarity, dehaze, cutout, lens_flare, sticker_outline, luma_to_alpha, dissolve, linear_wipe, shape_wipe, clock_wipe, slide, zoom_in, blur_dissolve, luma_wipe, fold_away, ramp, four_colour, checkerboard, grid, fractal_noise, cells, rays, chroma_key, luma_key, colour_range_key, matte_choke, displace, wave_warp, rgb_split, scanlines, halftone, particles, colour_transform | yes | The filter. filter_kinds lists the settings of each. |
 | `target` | layer | no | The layer (or group) it should affect: it is put in a group with that layer so only it changes. Without it the new layer goes on top and affects everything below. |
 | `name` | text | no | Layer name. |
+| `use_selection` | boolean | no | Default true: a pixel selection becomes the new layer's mask and is dropped, in the same undo step (as in the program). false keeps the selection and adds no mask. |
 | `radius` | number -100000..100000 | no | gaussian_blur 0-100, local_contrast and clarity 0.5-100, unsharp_mask 0.1-50, median 0-4, dust_scratches 0-4, oil_paint 0-6, lens_blur 0-16, bloom (spread) 0-50, vignette 0-1.5, high_pass 0.1-100. |
 | `length` | number -100000..100000 | no | motion_blur: 0 to 200 pixels. |
 | `angle` | number -100000..100000 | no | motion_blur, gradient_overlay, pattern_overlay, emboss (-360 to 360), twirl (-720 to 720): degrees. |
@@ -959,13 +1281,17 @@ It filters what is below it and can be edited later with filter_set. Give only t
 | `softness` | number -100000..100000 | no | vignette: 0 to 1.5. |
 | `threshold` | number -100000..100000 | no | bloom: 0 to 1; dust_scratches: 0 to 1 (a pixel is replaced only when it differs from the window median by more than this). |
 | `intensity` | number -100000..100000 | no | bloom: 0 to 3; lens_flare: brightness 0 to 4. |
-| `color` | colour | no | outer_glow, drop_shadow, inner_shade, color_overlay, stroke, satin; lens_flare: the colour of the light. |
-| `opacity` | number -100000..100000 | no | styles: 0 to 1. |
+| `color` | colour | no | outer_glow, drop_shadow, inner_shade, color_overlay, stroke, satin; lens_flare: the colour of the light; sticker_outline: the colour of the inner ring. |
+| `opacity` | number -100000..100000 | no | styles: 0 to 1; sticker_outline: of the inner ring. |
 | `spread` | number -100000..100000 | no | outer_glow, drop_shadow, satin: 0 to 1; lens_flare: how far the ghosts spread along the line through the middle of the picture, 0 to 2. |
 | `choke` | number -100000..100000 | no | inner_shade: 0 to 1. |
 | `dx` | number -100000..100000 | no | drop_shadow, inner_shade, satin, bevel: offset in pixels, -200 to 200. |
 | `dy` | number -100000..100000 | no | the same, downwards. |
-| `width` | number -100000..100000 | no | stroke: 0 to 16 pixels. |
+| `width` | number -100000..100000 | no | stroke: 0 to 16 pixels; sticker_outline: width of the inner ring, 0 to 256 pixels (the ring is laid behind the picture, round the pixels whose alpha is at least one half). |
+| `color2` | colour | no | sticker_outline: colour of the outer ring (the cut line), laid beneath the inner ring. |
+| `opacity2` | number -100000..100000 | no | sticker_outline: opacity of the outer ring, 0 to 1 (0 = no outer ring). |
+| `width2` | number -100000..100000 | no | sticker_outline: how far the outer ring reaches beyond the inner ring, 0 to 256 pixels. |
+| `corners` | number -100000..100000 | no | sticker_outline: 0 round corners (an offset of the shape), 1 hard, square corners. |
 | `position` | number -100000..100000 | no | stroke: 0 outside, 1 inside, 2 centred. |
 | `from` | colour | no | gradient_overlay: first colour. |
 | `to` | colour | no | gradient_overlay: last colour. |
@@ -1004,6 +1330,8 @@ It filters what is below it and can be edited later with filter_set. Give only t
 | `falloff` | number -100000..100000 | no | lens_flare: how quickly the main glow fades, 0.5 to 4 (larger = tighter). |
 | `ring` | number -100000..100000 | no | lens_flare: strength of the halo ring round the light, 0 to 4 (0 = no ring, 1 = the style's own ring; the classic style starts at 0.5). |
 | `ring_size` | number -100000..100000 | no | lens_flare: scale of the halo ring's radius, 0.2 to 4 (1 = the style's own ring). |
+| `from_space` | number -100000..100000 | no | colour_transform: the linear space the values are in: 0 sRGB linear, 1 ACEScg (AP1), 2 Rec. 2020 linear. |
+| `to_space` | number -100000..100000 | no | colour_transform: the linear space they are carried into (0, 1 or 2 as from_space). |
 
 ### `filter_set`
 
@@ -1026,13 +1354,17 @@ Only the settings you give change.
 | `softness` | number -100000..100000 | no | vignette: 0 to 1.5. |
 | `threshold` | number -100000..100000 | no | bloom: 0 to 1; dust_scratches: 0 to 1 (a pixel is replaced only when it differs from the window median by more than this). |
 | `intensity` | number -100000..100000 | no | bloom: 0 to 3; lens_flare: brightness 0 to 4. |
-| `color` | colour | no | outer_glow, drop_shadow, inner_shade, color_overlay, stroke, satin; lens_flare: the colour of the light. |
-| `opacity` | number -100000..100000 | no | styles: 0 to 1. |
+| `color` | colour | no | outer_glow, drop_shadow, inner_shade, color_overlay, stroke, satin; lens_flare: the colour of the light; sticker_outline: the colour of the inner ring. |
+| `opacity` | number -100000..100000 | no | styles: 0 to 1; sticker_outline: of the inner ring. |
 | `spread` | number -100000..100000 | no | outer_glow, drop_shadow, satin: 0 to 1; lens_flare: how far the ghosts spread along the line through the middle of the picture, 0 to 2. |
 | `choke` | number -100000..100000 | no | inner_shade: 0 to 1. |
 | `dx` | number -100000..100000 | no | drop_shadow, inner_shade, satin, bevel: offset in pixels, -200 to 200. |
 | `dy` | number -100000..100000 | no | the same, downwards. |
-| `width` | number -100000..100000 | no | stroke: 0 to 16 pixels. |
+| `width` | number -100000..100000 | no | stroke: 0 to 16 pixels; sticker_outline: width of the inner ring, 0 to 256 pixels (the ring is laid behind the picture, round the pixels whose alpha is at least one half). |
+| `color2` | colour | no | sticker_outline: colour of the outer ring (the cut line), laid beneath the inner ring. |
+| `opacity2` | number -100000..100000 | no | sticker_outline: opacity of the outer ring, 0 to 1 (0 = no outer ring). |
+| `width2` | number -100000..100000 | no | sticker_outline: how far the outer ring reaches beyond the inner ring, 0 to 256 pixels. |
+| `corners` | number -100000..100000 | no | sticker_outline: 0 round corners (an offset of the shape), 1 hard, square corners. |
 | `position` | number -100000..100000 | no | stroke: 0 outside, 1 inside, 2 centred. |
 | `from` | colour | no | gradient_overlay: first colour. |
 | `to` | colour | no | gradient_overlay: last colour. |
@@ -1071,6 +1403,8 @@ Only the settings you give change.
 | `falloff` | number -100000..100000 | no | lens_flare: how quickly the main glow fades, 0.5 to 4 (larger = tighter). |
 | `ring` | number -100000..100000 | no | lens_flare: strength of the halo ring round the light, 0 to 4 (0 = no ring, 1 = the style's own ring; the classic style starts at 0.5). |
 | `ring_size` | number -100000..100000 | no | lens_flare: scale of the halo ring's radius, 0.2 to 4 (1 = the style's own ring). |
+| `from_space` | number -100000..100000 | no | colour_transform: the linear space the values are in: 0 sRGB linear, 1 ACEScg (AP1), 2 Rec. 2020 linear. |
+| `to_space` | number -100000..100000 | no | colour_transform: the linear space they are carried into (0, 1 or 2 as from_space). |
 
 ### `filter_apply`
 
@@ -1083,7 +1417,7 @@ Changes the layer's pixels; undo with history_undo. The layer must be a plain pi
 | Parameter | Type | Required | What |
 |---|---|---|---|
 | `layer` | layer | yes | A plain pixel layer. |
-| `filter` | one of: gaussian_blur, motion_blur, unsharp_mask, add_noise, pixelate, vignette, median, lens_blur, bloom, outer_glow, drop_shadow, inner_shade, color_overlay, stroke, gradient_overlay, pattern_overlay, satin, bevel, high_pass, emboss, ripple, twirl, spherize, dust_scratches, oil_paint, local_contrast, clarity, dehaze, cutout, lens_flare | yes | The filter. filter_kinds lists the settings of each. |
+| `filter` | one of: gaussian_blur, motion_blur, unsharp_mask, add_noise, pixelate, vignette, median, lens_blur, bloom, outer_glow, drop_shadow, inner_shade, color_overlay, stroke, gradient_overlay, pattern_overlay, satin, bevel, high_pass, emboss, ripple, twirl, spherize, dust_scratches, oil_paint, local_contrast, clarity, dehaze, cutout, lens_flare, sticker_outline, luma_to_alpha, dissolve, linear_wipe, shape_wipe, clock_wipe, slide, zoom_in, blur_dissolve, luma_wipe, fold_away, ramp, four_colour, checkerboard, grid, fractal_noise, cells, rays, chroma_key, luma_key, colour_range_key, matte_choke, displace, wave_warp, rgb_split, scanlines, halftone, particles, colour_transform | yes | The filter. filter_kinds lists the settings of each. |
 | `radius` | number -100000..100000 | no | gaussian_blur 0-100, local_contrast and clarity 0.5-100, unsharp_mask 0.1-50, median 0-4, dust_scratches 0-4, oil_paint 0-6, lens_blur 0-16, bloom (spread) 0-50, vignette 0-1.5, high_pass 0.1-100. |
 | `length` | number -100000..100000 | no | motion_blur: 0 to 200 pixels. |
 | `angle` | number -100000..100000 | no | motion_blur, gradient_overlay, pattern_overlay, emboss (-360 to 360), twirl (-720 to 720): degrees. |
@@ -1094,13 +1428,17 @@ Changes the layer's pixels; undo with history_undo. The layer must be a plain pi
 | `softness` | number -100000..100000 | no | vignette: 0 to 1.5. |
 | `threshold` | number -100000..100000 | no | bloom: 0 to 1; dust_scratches: 0 to 1 (a pixel is replaced only when it differs from the window median by more than this). |
 | `intensity` | number -100000..100000 | no | bloom: 0 to 3; lens_flare: brightness 0 to 4. |
-| `color` | colour | no | outer_glow, drop_shadow, inner_shade, color_overlay, stroke, satin; lens_flare: the colour of the light. |
-| `opacity` | number -100000..100000 | no | styles: 0 to 1. |
+| `color` | colour | no | outer_glow, drop_shadow, inner_shade, color_overlay, stroke, satin; lens_flare: the colour of the light; sticker_outline: the colour of the inner ring. |
+| `opacity` | number -100000..100000 | no | styles: 0 to 1; sticker_outline: of the inner ring. |
 | `spread` | number -100000..100000 | no | outer_glow, drop_shadow, satin: 0 to 1; lens_flare: how far the ghosts spread along the line through the middle of the picture, 0 to 2. |
 | `choke` | number -100000..100000 | no | inner_shade: 0 to 1. |
 | `dx` | number -100000..100000 | no | drop_shadow, inner_shade, satin, bevel: offset in pixels, -200 to 200. |
 | `dy` | number -100000..100000 | no | the same, downwards. |
-| `width` | number -100000..100000 | no | stroke: 0 to 16 pixels. |
+| `width` | number -100000..100000 | no | stroke: 0 to 16 pixels; sticker_outline: width of the inner ring, 0 to 256 pixels (the ring is laid behind the picture, round the pixels whose alpha is at least one half). |
+| `color2` | colour | no | sticker_outline: colour of the outer ring (the cut line), laid beneath the inner ring. |
+| `opacity2` | number -100000..100000 | no | sticker_outline: opacity of the outer ring, 0 to 1 (0 = no outer ring). |
+| `width2` | number -100000..100000 | no | sticker_outline: how far the outer ring reaches beyond the inner ring, 0 to 256 pixels. |
+| `corners` | number -100000..100000 | no | sticker_outline: 0 round corners (an offset of the shape), 1 hard, square corners. |
 | `position` | number -100000..100000 | no | stroke: 0 outside, 1 inside, 2 centred. |
 | `from` | colour | no | gradient_overlay: first colour. |
 | `to` | colour | no | gradient_overlay: last colour. |
@@ -1139,6 +1477,8 @@ Changes the layer's pixels; undo with history_undo. The layer must be a plain pi
 | `falloff` | number -100000..100000 | no | lens_flare: how quickly the main glow fades, 0.5 to 4 (larger = tighter). |
 | `ring` | number -100000..100000 | no | lens_flare: strength of the halo ring round the light, 0 to 4 (0 = no ring, 1 = the style's own ring; the classic style starts at 0.5). |
 | `ring_size` | number -100000..100000 | no | lens_flare: scale of the halo ring's radius, 0.2 to 4 (1 = the style's own ring). |
+| `from_space` | number -100000..100000 | no | colour_transform: the linear space the values are in: 0 sRGB linear, 1 ACEScg (AP1), 2 Rec. 2020 linear. |
+| `to_space` | number -100000..100000 | no | colour_transform: the linear space they are carried into (0, 1 or 2 as from_space). |
 
 ### `layer_set_effect`
 
@@ -1163,13 +1503,17 @@ Layer styles follow the layer's shape and are applied in this order: color_overl
 | `softness` | number -100000..100000 | no | vignette: 0 to 1.5. |
 | `threshold` | number -100000..100000 | no | bloom: 0 to 1; dust_scratches: 0 to 1 (a pixel is replaced only when it differs from the window median by more than this). |
 | `intensity` | number -100000..100000 | no | bloom: 0 to 3; lens_flare: brightness 0 to 4. |
-| `color` | colour | no | outer_glow, drop_shadow, inner_shade, color_overlay, stroke, satin; lens_flare: the colour of the light. |
-| `opacity` | number -100000..100000 | no | styles: 0 to 1. |
+| `color` | colour | no | outer_glow, drop_shadow, inner_shade, color_overlay, stroke, satin; lens_flare: the colour of the light; sticker_outline: the colour of the inner ring. |
+| `opacity` | number -100000..100000 | no | styles: 0 to 1; sticker_outline: of the inner ring. |
 | `spread` | number -100000..100000 | no | outer_glow, drop_shadow, satin: 0 to 1; lens_flare: how far the ghosts spread along the line through the middle of the picture, 0 to 2. |
 | `choke` | number -100000..100000 | no | inner_shade: 0 to 1. |
 | `dx` | number -100000..100000 | no | drop_shadow, inner_shade, satin, bevel: offset in pixels, -200 to 200. |
 | `dy` | number -100000..100000 | no | the same, downwards. |
-| `width` | number -100000..100000 | no | stroke: 0 to 16 pixels. |
+| `width` | number -100000..100000 | no | stroke: 0 to 16 pixels; sticker_outline: width of the inner ring, 0 to 256 pixels (the ring is laid behind the picture, round the pixels whose alpha is at least one half). |
+| `color2` | colour | no | sticker_outline: colour of the outer ring (the cut line), laid beneath the inner ring. |
+| `opacity2` | number -100000..100000 | no | sticker_outline: opacity of the outer ring, 0 to 1 (0 = no outer ring). |
+| `width2` | number -100000..100000 | no | sticker_outline: how far the outer ring reaches beyond the inner ring, 0 to 256 pixels. |
+| `corners` | number -100000..100000 | no | sticker_outline: 0 round corners (an offset of the shape), 1 hard, square corners. |
 | `position` | number -100000..100000 | no | stroke: 0 outside, 1 inside, 2 centred. |
 | `from` | colour | no | gradient_overlay: first colour. |
 | `to` | colour | no | gradient_overlay: last colour. |
@@ -1208,6 +1552,38 @@ Layer styles follow the layer's shape and are applied in this order: color_overl
 | `falloff` | number -100000..100000 | no | lens_flare: how quickly the main glow fades, 0.5 to 4 (larger = tighter). |
 | `ring` | number -100000..100000 | no | lens_flare: strength of the halo ring round the light, 0 to 4 (0 = no ring, 1 = the style's own ring; the classic style starts at 0.5). |
 | `ring_size` | number -100000..100000 | no | lens_flare: scale of the halo ring's radius, 0.2 to 4 (1 = the style's own ring). |
+| `from_space` | number -100000..100000 | no | colour_transform: the linear space the values are in: 0 sRGB linear, 1 ACEScg (AP1), 2 Rec. 2020 linear. |
+| `to_space` | number -100000..100000 | no | colour_transform: the linear space they are carried into (0, 1 or 2 as from_space). |
+
+### `effect_add`
+
+Add a library effect as a live filter layer.
+
+A transition reveals the layers it filters as progress goes from 0 to 1 (put it with target on the layer, and key progress). Generators draw over what is below with their opacity; keys make colours transparent; particles are simulated from the layer's own time. Returns the new layer's id.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `effect` | one of: dissolve, linear_wipe, shape_wipe, clock_wipe, slide, zoom_in, blur_dissolve, luma_wipe, fold_away, ramp, four_colour, checkerboard, grid, fractal_noise, cells, rays, chroma_key, luma_key, colour_range_key, matte_choke, displace, wave_warp, rgb_split, scanlines, halftone, particles | yes | The effect (effect_list). |
+| `target` | layer | no | The layer (or group) it should affect: it is put in a group with that layer so only it changes. Without it the new layer goes on top and affects everything below. |
+| `name` | text | no | Layer name (default: the effect's name). |
+| `use_selection` | boolean | no | Default true: a pixel selection becomes the new layer's mask and is dropped, in the same undo step (as in the program). false keeps the selection and adds no mask. |
+| `settings` | list of texts | no | Settings as "name=value" texts, e.g. ["progress=0.5", "angle=30", "color=#ff8000", "style=Blocks"]. Names and ranges: effect_list. Values outside a range are brought into it; an unknown name or an unreadable value is an error. |
+
+### `effect_set`
+
+Change settings of a library effect layer (or put them back to standard).
+
+Only the settings given change. reset: true first puts every setting back to its standard value (the effect's time is kept).
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The effect layer. |
+| `settings` | list of texts | no | Settings as "name=value" texts, e.g. ["progress=0.5", "angle=30", "color=#ff8000", "style=Blocks"]. Names and ranges: effect_list. Values outside a range are brought into it; an unknown name or an unreadable value is an error. |
+| `reset` | boolean | no | Put every setting back to its standard value first. |
 
 ### `layer_add_fill`
 
@@ -1918,6 +2294,87 @@ insert_row / insert_column add a line before the given index (index = count appe
 | `column` | integer 0..50 | no | Column index. |
 | `row2` | integer 0..199 | no | Last row of a merge. |
 | `column2` | integer 0..49 | no | Last column of a merge. |
+
+### `table_style_save`
+
+Make a table style from the look of a table.
+
+Copies the lines, padding, header rows and fills, and the text look of the first header and body cell. Returns the style id for table_style_apply.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The frame or table layer. |
+| `name` | text | yes | Name of the style (made unique if taken). |
+
+### `table_style_apply`
+
+Apply a table style to a table.
+
+Sets lines, padding, header rows, fills and the text look of every cell. Single cell fills are reset; the text and the grid are kept. One undo step.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The frame or table layer. |
+| `style` | text | yes | Style id (from table_style_list) or its name. |
+
+### `table_style_delete`
+
+Delete a table style (tables keep the look they got from it).
+
+*needs an open document, changes the document, can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `style` | text | yes | Style id (from table_style_list) or its name. |
+
+### `table_sort`
+
+Sort the rows of a table by one column.
+
+Numbers sort as numbers, dates (2026-12-11, 11.12.2026) as dates, other text alphabetically with digits compared as numbers; empty cells go last. Header rows stay on top. Refused for rows with merged cells. Formulas move with their row and keep their references as written.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The frame or table layer. |
+| `column` | integer 0..49 | yes | Column to sort by (from 0). |
+| `descending` | boolean | no | Largest first. Default false. |
+
+### `table_formula`
+
+Put a formula in a table cell, or take it out.
+
+Formulas: numbers, cell references (B2, ranges B2:B9), + - * / and brackets, and SUM, AVERAGE, MIN, MAX, COUNT, ROUND(x, places), ABS. The cell shows the value; errors show as #REF!, #DIV/0!, #CYCLE!, #VALUE!, #NAME? or #ERROR!. An empty formula removes it and keeps the value as text.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The frame or table layer. |
+| `row` | integer 0..199 | yes | Row (from 0). |
+| `column` | integer 0..49 | yes | Column (from 0). |
+| `formula` | text | yes | For example =SUM(B2:B9); empty removes it. |
+
+### `table_split`
+
+Split a table whose rows do not fit into pieces that continue in new tables.
+
+Give `frames` (layers, in order; the first is the frame the table sits in and only gives its room, each other one receives the next piece at its top-left corner) or a `height` for every piece (pieces then go side by side, `gap` apart). The header rows repeat on every piece unless repeat_header is false. Cuts fall between rows only, never through a merged cell; formulas are written out as values. One undo step; the pieces are separate tables afterwards.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The frame or table layer. |
+| `frames` | list of layers | no | Frames to flow through. |
+| `height` | number 20..100000 | no | Room of every piece when no frames are given. |
+| `gap` | number 0..10000 | no | Space between pieces placed side by side. Default 40. |
+| `repeat_header` | boolean | no | Repeat the header rows. Default true. |
 
 ### `artboard_duplicate`
 
@@ -2873,6 +3330,29 @@ Choose which presets export the whole picture, every page or selected layers.
 | `target` | one of: whole, pages, layers | yes | What is exported. |
 | `presets` | list of numbers | yes | Preset ids (empty list = nothing). |
 
+### `doc_variable_set`
+
+Set a document variable; {var:Name} in text shows its value.
+
+Names use letters, digits, spaces, _ and - (40 characters); values are one line of at most 500 characters; at most 100 variables. Text that shows a variable is drawn again when the value changes (the document redraws its fields).
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | yes | Variable name. |
+| `value` | text | yes | Value. |
+
+### `doc_variable_delete`
+
+Delete a document variable.
+
+*needs an open document, changes the document, can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | yes | Variable name. |
+
 ### `shape_add`
 
 Draw a vector shape (rectangle, ellipse, polygon, star, line or a path through points).
@@ -3199,6 +3679,92 @@ Moves (or copies) the objects so their middles sit on the outline of `path`, tur
 | `path_after` | one of: keep, hide, delete | no | What happens to the path (default keep). |
 | `preview` | boolean | no | Only work out the places and return them; nothing changes (default false). |
 
+### `merge_hdr`
+
+Merge exposure brackets into one 32-bit HDR layer.
+
+Pictures of one scene at different exposures (same pixel size). The exposure ratios are estimated from the pictures unless exposure_ev gives them in stops (one number per layer, any zero point). The result is linear radiance scaled so the middle exposure keeps its values; pixels are weighted by how well exposed they are and, with three or more pictures, samples that disagree (a moving object) are rejected (ghost_removal 0 = off, 1 = usual, up to 4 = strict). convert_to_float (default true) converts a non-32-bit document to 32 bits per channel in the same undo step, otherwise highlights above white are clipped. The pictures are taken as linear light after the sRGB decode (no camera response curve). Runs in the background and answers when done; the result is a new layer above the top source layer, one undo step, the sources stay. A refusal says why (too few pictures, different sizes, exposures that cannot be estimated ...). Memory use is about 16 bytes per pixel and picture; limits are 100 megapixels per picture and 250 megapixels in all. Returns the layer, the exposures found (exposures_ev), the reference layer and the number of rejected samples. Tone-map afterwards with an exposure or curves adjustment.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layers` | list of layers | yes | The pictures, as layers (their own pixels are used: the layer's transform and mask are not applied). At least 2; the order given is kept (exposure_ev follows it). |
+| `align` | boolean | no | Align the pictures to the middle one first (shift, small turn, small scale change). |
+| `real_size` | boolean | no | Keep the result at its real pixel size (default false: a result larger than the page is scaled down to fit). The layer may then reach beyond the canvas. |
+| `grow_canvas` | boolean | no | With real_size: grow the canvas (right and down) when the result is larger than it (default false). |
+| `exposure_ev` | list of numbers | no | Exposure of each layer in stops (+1 = twice the light), same order as layers. |
+| `ghost_removal` | number 0..4 | no | How strictly disagreeing samples are rejected (default 1, 0 = off). |
+| `convert_to_float` | boolean | no | Convert the document to 32 bits per channel (default true). |
+
+### `merge_focus_stack`
+
+Merge pictures focused at different depths into one sharp everywhere.
+
+Per-pixel sharpness (windowed Laplacian energy) decides how much each picture counts; the pictures are blended band by band (method pyramid, best quality) or averaged by weight (weighted, fast). align (default true) first lines up the pictures (focus breathing and hand shake). With as_layers the aligned pictures come as a group of layers, each with a mask, instead of one blended layer: painting them bottom to top reproduces the result and the masks can be edited. Runs in the background and answers when done; one undo step; the sources stay. Returns the layer (or the group).
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layers` | list of layers | yes | The pictures, as layers (their own pixels are used: the layer's transform and mask are not applied). At least 2; the order given is kept (exposure_ev follows it). |
+| `align` | boolean | no | Align the pictures to the middle one first (shift, small turn, small scale change). |
+| `real_size` | boolean | no | Keep the result at its real pixel size (default false: a result larger than the page is scaled down to fit). The layer may then reach beyond the canvas. |
+| `grow_canvas` | boolean | no | With real_size: grow the canvas (right and down) when the result is larger than it (default false). |
+| `radius` | integer 1..32 | no | Half the size of the window the sharpness is averaged over (default 4). |
+| `selectivity` | number 1..8 | no | How strongly the sharpest picture wins (default 3). |
+| `method` | one of: pyramid, weighted | no | Blend band by band (default) or by plain weighted average. |
+| `as_layers` | boolean | no | Keep the aligned pictures as masked layers in a group. |
+
+### `merge_image_stack`
+
+Reduce many pictures of one scene to one: sigma-clipped mean, median, max ...
+
+mode: sigma_clip (default: the mean without samples further than kappa standard deviations, repeated `iterations` times; removes passers-by, hot pixels and satellite trails while averaging noise down), mean, median, max (star trails), min, range, sum, stddev or tone_blend (the live group statistics, the same code). 2 to 32 pictures of the same pixel size. Runs in the background and answers when done; the result is a new layer above the top source layer, one undo step, the sources stay.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layers` | list of layers | yes | The pictures, as layers (their own pixels are used: the layer's transform and mask are not applied). At least 2; the order given is kept (exposure_ev follows it). |
+| `align` | boolean | no | Align the pictures to the middle one first (shift, small turn, small scale change). |
+| `real_size` | boolean | no | Keep the result at its real pixel size (default false: a result larger than the page is scaled down to fit). The layer may then reach beyond the canvas. |
+| `grow_canvas` | boolean | no | With real_size: grow the canvas (right and down) when the result is larger than it (default false). |
+| `mode` | one of: sigma_clip, mean, median, max, min, range, sum, stddev, tone_blend | no | The statistic (default sigma_clip). |
+| `kappa` | number 0.5..5 | no | sigma_clip: how many standard deviations a sample may differ (default 2). |
+| `iterations` | integer 1..10 | no | sigma_clip: passes (default 3). |
+
+### `merge_panorama`
+
+Stitch overlapping pictures into a panorama.
+
+Finds matching points between every pair (corners + patch descriptors), fits homographies with RANSAC, places the pictures from a spanning tree around the middle one and blends them. projection: cylindrical (default; the focal length is worked out from the pictures unless focal_px is given) or planar (flat; edges of wide panoramas stretch). blend: multiband (default) or feather. exposure_compensation evens out brightness between pictures. Up to 12 pictures of any size, overlapping by about a third. No bundle adjustment: long chains may drift. The result is reduced if it would exceed max_side or the memory limit. Runs in the background and answers when done; the result is a new layer above the top source, one undo step; the sources stay. Returns the layer, its size, the links found (with inlier counts), the focal length and the gains.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layers` | list of layers | yes | The pictures, as layers (their own pixels are used: the layer's transform and mask are not applied). At least 2; the order given is kept (exposure_ev follows it). |
+| `real_size` | boolean | no | Keep the result at its real pixel size (default false: a result larger than the page is scaled down to fit). The layer may then reach beyond the canvas. |
+| `grow_canvas` | boolean | no | With real_size: grow the canvas (right and down) when the result is larger than it (default false). |
+| `projection` | one of: cylindrical, planar | no | Cylindrical (default) or flat. |
+| `blend` | one of: multiband, feather | no | How the pictures are joined (default multiband). |
+| `exposure_compensation` | boolean | no | Even out exposure between pictures (default true). |
+| `max_side` | integer 64..30000 | no | Longest side of the result in pixels (default 12000). |
+| `focal_px` | number 10..100000 | no | The focal length of the pictures in pixels, when known (cylindrical). |
+
+### `layer_auto_align`
+
+Move, turn and scale layers so they line up with the middle one.
+
+Non-destructive: only the layers' transforms change (one undo step); the middle layer of the list is the reference. Same pixel size and the same group for all. Copes with shifts of a good part of the picture, turns up to about 8 degrees and scale changes of a few per cent. Refuses pictures that share too little. Returns, per layer, the shift, turn (degrees), scale and the correlation score. Runs in the background and answers when done.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layers` | list of layers | yes | The pictures, as layers (their own pixels are used: the layer's transform and mask are not applied). At least 2; the order given is kept (exposure_ev follows it). |
+
 ### `layer_copy`
 
 Copy layers (with their children, masks and settings) into the program's layer clipboard.
@@ -3476,7 +4042,7 @@ While on, quick_mask_stroke paints into the mask. Turning it off makes what was 
 
 Paint a line into the quick mask: add to the selection or take away.
 
-Needs quick mask mode (quick_mask on). points is x0, y0, x1, y1, ... in canvas pixels (one point makes a dab). size is the brush diameter.
+Needs quick mask mode (quick_mask on). points is x0, y0, x1, y1, ... in canvas pixels (one point makes a dab). size is the brush diameter. A stroke that ends back near its start also fills (or clears) its inside while fill_loops is on (quick_mask_options). Each call is one stroke; turning quick mask off makes all of them one undo step.
 
 *needs an open document, changes the document.*
 
@@ -3503,6 +4069,29 @@ points is the path of the stroke as x, y pairs in canvas pixels (one pair = a cl
 | `background` | list of numbers | no | A stroke over what must not be selected: x, y pairs. |
 | `sample_all` | boolean | no | Look at the whole picture (true, default) or the selected layer alone. |
 | `auto_enhance` | boolean | no | Refine the edge afterwards. Default false. |
+
+### `meme_sticker`
+
+Make a sticker of a layer: a solid border (and an optional cut line) round the picture's transparency, on a canvas cut to the sticker with a margin.
+
+The border is a live Sticker Outline filter in a group with the layer, so it can be changed afterwards with filter_set (width, color, width2, color2 ...). The shape it follows is every pixel of the layer whose alpha is at least one half; cut = alpha (default) uses the layer's own transparency, so cut the subject out first (a mask from selection_quick or select-and-mask, or ai_remove_background; a masked layer is outlined as it looks). width is the border in pixels (0 to 256), width2 and color2 a second ring beyond it (the cut line, opacity2 0 = none), corners round or hard. With fit_canvas (default true) the canvas is cut to the sticker plus margin pixels of transparent room, square when square is true. One undo step; the answer names the filter layer, the group and the canvas size.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | no | The picture's layer. Default: the selected layer. |
+| `width` | number 0..256 | no | Border width in pixels, 0 to 256. Default 12. |
+| `color` | colour | no | Border colour. Default white. |
+| `opacity` | number 0..1 | no | Border opacity, 0 to 1. Default 1. |
+| `width2` | number 0..256 | no | Cut line: how far it reaches beyond the border, pixels. Default 0. |
+| `color2` | colour | no | Cut line colour. Default black. |
+| `opacity2` | number 0..1 | no | Cut line opacity, 0 to 1; 0 (default) = no cut line. |
+| `corners` | one of: round, hard | no | round (default): the border is an offset of the shape; hard: square corners. |
+| `cut` | one of: alpha, none | no | alpha (default) and none both follow the layer's own transparency; the picture is never changed here. |
+| `margin` | integer 0..2000 | no | Transparent room round the border, pixels. Default 8. |
+| `fit_canvas` | boolean | no | Cut the canvas to the sticker (default true). |
+| `square` | boolean | no | Make that canvas square, the sticker centred. Default false. |
 
 ### `text_set_range_style`
 
@@ -3737,6 +4326,64 @@ Paragraphs with snap_to_grid (text_set_paragraph) put their lines on it: the fir
 | `step` | number 2..2000 | no | Distance between grid lines in pixels (default 20). |
 | `first` | number 0..10000 | no | Distance of the first grid line from the top of the text area (default 0). |
 | `off` | boolean | no | true takes the grid off. |
+
+### `meme_make`
+
+Make a new meme from a template, with captions and pictures.
+
+Opens a new document (a new tab) made from the template: picture frames for the pictures and fixed text frames for the captions, whose text shrinks to fit the box. captions are given in the template's Tab order (see meme_templates; fewer captions leave the rest empty). pictures are files (PNG, JPEG, WebP, TIFF ...) that fill the picture slots in order; reading them needs the files group and allowed folders. style restyles every caption. Answers the caption boxes and slots with their layer ids. Everything stays editable; save with file_save, export with file_export.
+
+*changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `template` | text | yes | Template id or name (see meme_templates), e.g. top-and-bottom. |
+| `captions` | list of texts | no | Caption texts in Tab order; a line break is \n. |
+| `pictures` | list of texts | no | Absolute paths of pictures for the slots, in order. |
+| `style` | one of: classic, condensed, headline, bar, subtitle, comic, plain | no | Caption style for every box. |
+
+### `meme_caption_set`
+
+Set the words of a caption box of the open meme.
+
+box is the caption box id from meme_templates (open.boxes) or its layer id. The look is kept and the text fits the box. One undo step. Answers the drawn size (the size the fit chose).
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `box` | text | yes | Caption box id (or layer id). |
+| `text` | text | yes | The words; a line break is \n. |
+
+### `meme_style_set`
+
+Put a caption style on the caption boxes of the open meme.
+
+Styles: classic (heavy caps font, white with a black outline that follows the size), bar (dark text on a light bar, left aligned), subtitle (bold white, thin outline), comic, plain. Changes font, colour, outline, alignment and fit and keeps the words. boxes limits it to some boxes (default all). One undo step.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `style` | one of: classic, condensed, headline, bar, subtitle, comic, plain | yes | The caption style. |
+| `boxes` | list of texts | no | Caption box ids (default: all). |
+
+### `meme_fit`
+
+Make a text frame fit its text (shrink to fit), or stop it.
+
+The text of a fixed frame is drawn at the largest size between min and max at which it shows whole, has at most max_lines lines (0 = any) and breaks no word (unless min cannot avoid it). outline_ratio makes the outline that share of the drawn size (0.08 = classic caption). The stored size is not changed. off: true removes the fit. Works on any text layer with a fixed frame, meme or not. One undo step; answers the drawn size.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | A text layer with a fixed frame. |
+| `min` | number 2..2000 | no | Smallest size in px (default 12). |
+| `max` | number 2..2000 | no | Largest size in px (default 160). |
+| `max_lines` | integer 0..1000 | no | Most lines (0 = any; default 0). |
+| `outline_ratio` | number 0..0.5 | no | Outline width as a share of the drawn size (default: outline unchanged). |
+| `off` | boolean | no | true removes the fit. |
 
 ### `text_replace_range`
 
@@ -4010,6 +4657,101 @@ Only what you give changes. background "none" keeps transparency.
 | `background` | text | no | A colour (#rrggbb) to flatten on, or "none". |
 | `profile` | one of: srgb, display_p3, adobe_rgb | no | Colour profile of the files. |
 
+### `meme_deep_fry`
+
+Deep-fry a pixel layer: boosted colour and repeated JPEG re-encoding.
+
+layer defaults to the selected layer (a visible, unlocked pixel layer). strength 1..10 (1 mild, 10 burnt). The pixels change for good as one undo step; the result is deterministic. 16- and 32-bit layers are reduced to 8 bits of colour.
+
+*needs an open document, changes the document, can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | no | Layer id or name; default the selected layer. |
+| `strength` | integer 1..10 | yes | Strength 1..10. |
+
+### `meme_animate`
+
+Animate the captions of the open meme (or other layers) with a ready-made move.
+
+animation: pop_in, typewriter, shake, slide_up, pulse, wave, or none (takes the animation off again). It replaces any animation the layers had, sets the timeline to `seconds` (1 to 6, default 3) and to loop or not (default loop), and puts the playhead at the start. boxes names caption boxes (ids from meme_templates; default all); layers adds other layers by id or name (a sticker's group, a picture frame). typewriter and wave need text layers. Everything is ordinary keys and text animators, so anim_get shows them and the timeline can edit them. One undo step. Export with meme_export_animated.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `animation` | one of: none, pop_in, typewriter, shake, slide_up, pulse, wave | yes | The move. |
+| `seconds` | number 1..6 | no | Length of the animation in seconds. Default 3. |
+| `loop` | boolean | no | Play (and export) round and round. Default true. |
+| `boxes` | list of texts | no | Caption box ids to animate; default all caption boxes. |
+| `layers` | list of layers | no | Other layers to animate (ids or names). With no boxes given and layers given, only these are animated. |
+
+### `meme_animated_sticker`
+
+Make an animated sticker of a layer: a die-cut outline and a loop.
+
+Like meme_sticker (a border round the layer's transparency, the canvas cut to the sticker and made square by default) and then meme_animate on the sticker's group with a loop that suits a sticker: pulse (default), pop_in, shake or slide_up. Export it with meme_export_animated and a sticker target (telegram_sticker, whatsapp_sticker, discord_sticker). One undo step.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | no | The picture's layer. Default: the selected layer. |
+| `animation` | one of: pulse, pop_in, shake, slide_up | no | The loop. Default pulse. |
+| `seconds` | number 1..6 | no | Length in seconds. Default 3. |
+| `width` | number 0..256 | no | Border width in pixels. Default 12. |
+| `margin` | integer 0..2000 | no | Transparent room outside the border, pixels. Default 8. |
+| `square` | boolean | no | Make the canvas square. Default true. |
+
+### `meme_use_as_animation`
+
+Turn the frame layers of an opened GIF, APNG or animated WebP into a timeline.
+
+file_open puts an animated picture in as one layer per frame, named like 'Frame 3 (40 ms)'. This makes them a frame layer called Animation (a group of cels with an exposure sheet) and sets the timeline so every frame shows for its own delay: the frame rate is the coarsest one that gives every delay a whole number of frames (at most 100 per second; a delay of 0 counts as 100 ms), the length is the sum of the delays and it loops. After that captions added with meme_captions_add stay on every frame and meme_export_animated plays the picture at its own speed. One undo step. Answers the group, the frames, the frame rate and the length in seconds.
+
+*needs an open document, changes the document.*
+
+No parameters.
+
+### `meme_captions_add`
+
+Put caption boxes (top and bottom) on the open document and make it a meme.
+
+For a picture or an opened animation that is no meme yet. Adds two caption boxes named top and bottom (fixed text frames that fit their words, above all layers) in `style` (default classic) and sets the words from captions (first = top, second = bottom; empty boxes show a greyed hint). After this meme_caption_set, meme_style_set and meme_animate work on the document. Refused when the document already has caption boxes. One undo step. Answers the box ids.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `captions` | list of texts | no | One or two captions: top, then bottom. |
+| `style` | one of: classic, condensed, headline, bar, subtitle, comic, plain | no | Caption style. Default classic. |
+
+### `template_apply`
+
+Make a new animated document from a template, with settings filled in.
+
+Opens a new document (a new tab) made from the template (see template_list) and fills in the settings first. values are 'id=value' strings: text as it is, colours #RRGGBB or #RRGGBBAA, numbers and lengths in seconds as numbers, toggles on/off; a picture setting takes an absolute file path (the files group and allowed folders are needed). Answers the settings with their values. Export with render_queue_add, video_export or file_export.
+
+*changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `template` | text | yes | Template id or name, e.g. clean-title. |
+| `values` | list of texts | no | Settings as 'id=value', e.g. title=Hello. |
+
+### `template_set_param`
+
+Change one setting of the open template document.
+
+param is a setting id (or label) of the open document's template (template_list open.params). value as in template_apply. A length retimes every key of the timeline. One undo step.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `param` | text | yes | Setting id or label. |
+| `value` | text | yes | The new value (a file path for a picture). |
+
 ### `transform_free`
 
 Free Transform: scale, skew, turn and move layers or the selection outline.
@@ -4054,6 +4796,750 @@ Like Ctrl+Shift+T: the last committed Free Transform (by hand or transform_free)
 *needs an open document, changes the document.*
 
 No parameters.
+
+### `anim_set`
+
+Put keys on one property of a layer (one undo step).
+
+keys is a flat list: a frame followed by the value's numbers, repeated (position takes 2 numbers per key, scale 2, rotation 1, opacity 1, colours 4). Keys at frames that have one are replaced. ease applies a named easing to the keys written: linear, hold, easy_ease, ease_in, ease_out or steps (with steps). Animating a transform channel makes the layer's transform follow its channels from now on. Answers the number of keys of the track.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `prop` | text | yes | The property: position, anchor, scale, rotation, skew, opacity, fill_opacity, visible, filter/N (setting N of a live filter layer), adjust/N (setting N of an adjustment layer), effect/<slot>/N (setting N of a layer effect), shape/fill_colour, shape/stroke_colour, shape/stroke_width, text/size, text/colour. |
+| `keys` | list of numbers | yes | frame, value numbers, frame, value numbers, ... (frames from 0). |
+| `ease` | one of: linear, hold, easy_ease, ease_in, ease_out, steps | no | A named easing for the keys written (default linear). |
+| `steps` | integer 1..1000 | no | Number of steps for ease=steps. |
+
+### `anim_key_delete`
+
+Delete keys of a property, or stop animating it (one undo step).
+
+Without frames every key of the property goes and it keeps the value it shows at the playhead. With frames only the keys at those frames go.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `prop` | text | yes | The property: position, anchor, scale, rotation, skew, opacity, fill_opacity, visible, filter/N (setting N of a live filter layer), adjust/N (setting N of an adjustment layer), effect/<slot>/N (setting N of a layer effect), shape/fill_colour, shape/stroke_colour, shape/stroke_width, text/size, text/colour. |
+| `frames` | list of numbers | no | Frames of the keys to delete. |
+
+### `anim_setup_set`
+
+Frame rate, length, work area (the range played and exported) and looping.
+
+fps may be a fraction such as 29.97 (stored exactly as 30000/1001). duration is in seconds. work_start and work_end are frames (both included). One undo step.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `fps` | number 1..240 | no | Frames per second. |
+| `duration` | number 0.01..86400 | no | Length in seconds. |
+| `work_start` | integer 0..10000000 | no | First frame of the work area. |
+| `work_end` | integer 0..10000000 | no | Last frame of the work area. |
+| `loop` | boolean | no | Playback starts over at the end. |
+
+### `anim_apply`
+
+Put a ready-made animation on layers, starting at the playhead (one undo step).
+
+preset: glide_in, pop_in, fade_out (any layer), bounce_in (drops in from above and bounces), spring_pop (scale springs past full size and settles), draw_on (a shape's outline draws itself: trim end 0 to 1), typewriter (a text's letters appear one by one, through a text animator), text_rise (letters rise and fade in one after the other). seconds is how long it takes (default 0.8). Layers default to the selection. Answers the layers animated.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `preset` | one of: glide_in, pop_in, fade_out, bounce_in, spring_pop, draw_on, typewriter, text_rise | yes | The animation. |
+| `layers` | list of layers | no | Layers to animate (default: the selection). |
+| `seconds` | number 0.05..600 | no | How long the animation takes. |
+
+### `anim_ease_set`
+
+Give keys a named ease from the library (one undo step).
+
+ease is one of the library: linear, hold, easy_ease, ease_in, ease_out, ease_in_out, sine/quad/cubic/quart/expo/circ variants (sine_in, quad_out, cubic_in_out ...), anticipate, overshoot, anticipate_overshoot, back_in, back_out, spring, spring_soft, elastic, bounce_in, bounce_out, bounce_in_out. The segments next to the keys at the given frames (default: every key of the property) take the ease.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `prop` | text | yes | The property (as anim_set). |
+| `ease` | one of: linear, hold, easy_ease, ease_in, ease_out, ease_in_out, sine_in, sine_out, sine_in_out, quad_in, quad_out, quad_in_out, cubic_in, cubic_out, cubic_in_out, quart_in, quart_out, quart_in_out, expo_in, expo_out, expo_in_out, circ_in, circ_out, circ_in_out, anticipate, overshoot, anticipate_overshoot, back_out, back_in, spring, spring_soft, elastic, bounce_out, bounce_in, bounce_in_out | yes | The ease. |
+| `frames` | list of numbers | no | Frames of the keys (default: all). |
+
+### `anim_keys_paste`
+
+Paste copied keys on layers from a frame on (one undo step).
+
+The first copied key lands on frame (default: the playhead). Layers default to the selection; properties a layer does not have are skipped. Answers the number of keys put.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layers` | list of layers | no | Layers to paste onto (default: the selection). |
+| `frame` | integer 0..10000000 | no | Frame of the first key. |
+
+### `anim_orient`
+
+Turn a layer along its motion path (auto-orient), or stop (one undo step).
+
+The layer's rotation is added to the direction its position moves in at every moment. Needs an animated position to have an effect.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `on` | boolean | yes | Orient along the path. |
+
+### `anim_key_tangent`
+
+Bend the motion path at a position key (spatial bezier handles).
+
+tan_in and tan_out are the handles as x, y offsets from the key in the layer's parent space: the path arrives along tan_in and leaves along tan_out. [0, 0] makes the path straight there. One undo step.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `frame` | integer 0..10000000 | yes | Frame of the position key. |
+| `tan_in` | list of numbers | no | x, y of the arriving handle. |
+| `tan_out` | list of numbers | no | x, y of the leaving handle. |
+
+### `anim_shape_key`
+
+Key a shape's outline (or an animated mask's shape) at the playhead.
+
+target path keys the outline of a shape layer, mask_path the shape of the layer's animated mask (layer_mask_shape). Between keys the outline morphs: outlines with the same nodes blend node by node, others are given matching nodes first. Change the outline (shape_path_set, the Node tool) at another frame: the change becomes a key there. One undo step; answers the number of shape keys.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `target` | one of: path, mask_path | no | path (default) or mask_path. |
+
+### `shape_trim`
+
+Trim a shape's outline to a part of its length (trim paths).
+
+start and end are fractions 0..1 of the length of each path of the outline; offset turns the part round the path (in whole lengths). start 0 and end 1 is the whole outline. Animate shape/trim_start, shape/trim_end and shape/trim_offset with anim_set (draw-on: trim_end from 0 to 1). Only the outline is trimmed, not the fill. One undo step.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | A shape layer with an outline. |
+| `start` | number 0..1 | no | Start fraction. |
+| `end` | number 0..1 | no | End fraction. |
+| `offset` | number -100..100 | no | Offset in lengths. |
+
+### `shape_repeater`
+
+Repeat a shape: copies, each moved, turned and scaled from the one before.
+
+copies counts the shape itself (1 = no copies; fractions fade nothing, they round). offset_x, offset_y in pixels, rotation in degrees and scale as a factor are applied per copy about the shape's middle. remove: true takes the repeater away. Animate shape/repeat_copies, shape/repeat_offset, shape/repeat_rotation and shape/repeat_scale with anim_set. One undo step.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | A shape layer. |
+| `copies` | number 1..500 | no | Number of copies. |
+| `offset_x` | number -100000..100000 | no | Move per copy. |
+| `offset_y` | number -100000..100000 | no | Move per copy. |
+| `rotation` | number -3600..3600 | no | Turn per copy. |
+| `scale` | number 0.01..100 | no | Scale per copy. |
+| `remove` | boolean | no | Take the repeater away. |
+
+### `layer_mask_shape`
+
+Give a layer an animated mask (a shape you can key), or take it away.
+
+shape rectangle or ellipse covers the layer's content (the canvas for layers without pixels); none removes the animated mask. expansion (pixels, negative shrinks), feather (pixels), opacity (0..1) and invert shape the mask. Animate mask/expansion, mask/feather and mask/opacity with anim_set and the shape with anim_shape_key target mask_path. Replaces the layer's mask. One undo step.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `shape` | one of: rectangle, ellipse, none | no | rectangle (default), ellipse or none. |
+| `expansion` | number -500..500 | no | Grow or shrink. |
+| `feather` | number 0..500 | no | Softness. |
+| `opacity` | number 0..1 | no | How strongly it hides. |
+| `invert` | boolean | no | Hide the inside instead. |
+
+### `layer_matte`
+
+Use the layer directly above as a track matte (alpha or luma, or inverted).
+
+alpha shows the layer where the layer above has pixels, luma where it is bright; the inverted modes the opposite; none turns it off. The matte layer is used up (not drawn on its own). One undo step.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer that is matted. |
+| `mode` | one of: none, alpha, alpha_inverted, luma, luma_inverted | yes | The matte. |
+
+### `text_animator_add`
+
+Add a text animator: letters in a range are moved, scaled, turned, faded, tinted, spaced or blurred.
+
+The range selector picks units (characters, words or lines) between start and end (fractions 0..1 of the text) moved by offset; shape says how fully each is picked (square: inside or not; ramp_up, ramp_down, triangle, smooth: gradually). What picked units get: position (x, y pixels), scale (factor), rotation (degrees), opacity (0..1), colour (mixed in by its alpha), tracking (pixels added after each), blur (pixels). Animate text/animator/N/<setting> with anim_set (N from 0). One undo step; answers the animator's number.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | A text layer. |
+| `shape` | one of: square, ramp_up, ramp_down, triangle, smooth | no | Range shape (default square). |
+| `units` | one of: characters, words, lines | no | What one unit is (default characters). |
+| `start` | number -10..10 | no | Range start. |
+| `end` | number -10..10 | no | Range end. |
+| `offset` | number -10..10 | no | Range offset. |
+| `position` | list of numbers | no | x, y move of picked units. |
+| `scale` | number 0..100 | no | Scale of picked units. |
+| `rotation` | number -3600..3600 | no | Turn of picked units. |
+| `opacity` | number 0..1 | no | Opacity of picked units. |
+| `colour` | colour | no | Tint (its alpha is the strength). |
+| `tracking` | number -1000..1000 | no | Extra space. |
+| `blur` | number 0..200 | no | Blur in pixels. |
+
+### `text_animator_remove`
+
+Remove a text animator (and its keys).
+
+index counts from 0 in the order they were added. One undo step.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | A text layer. |
+| `index` | integer 0..7 | yes | Which animator. |
+
+### `layer_3d`
+
+Make a layer 3D (Z position, X/Y rotation, orientation) and set its motion-blur switch (one undo step).
+
+A 3D layer is a flat picture turned and placed in 3D space and seen through the camera (the default camera, or the topmost camera layer): its 2D transform still places it in its plane, its Z rotation is the 2D rotation. 3D layers next to each other are drawn far to near. Lights shade layers that take light. motion_blur works for 2D and 3D layers while the comp's motion blur is on (motion_blur_set). Answers the settings.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer (not a group). |
+| `enabled` | boolean | no | The 3D switch. |
+| `z` | number -1000000..1000000 | no | Z position (positive = away from the viewer). |
+| `x_rotation` | number -36000..36000 | no | X rotation in degrees. |
+| `y_rotation` | number -36000..36000 | no | Y rotation in degrees. |
+| `orientation` | list of numbers | no | Orientation: three angles (x, y, z). |
+| `anchor_z` | number -1000000..1000000 | no | How far the plane sits from its anchor along Z. |
+| `lit` | boolean | no | Takes light from the scene's lights. |
+| `motion_blur` | boolean | no | The layer's motion-blur switch. |
+
+### `camera_add`
+
+Add a camera layer that sees the 3D layers (one undo step).
+
+Without settings the camera sits in front of the canvas centre and looks at it, so nothing changes until it is moved, turned or zoomed. A camera is an empty group; the topmost visible one is used. Animate it like any layer (position) and with camera/zoom, camera/target, camera/focus, camera/aperture, 3d/z. Answers the layer id.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `x` | number -1000000..1000000 | no | Position x (canvas pixels). |
+| `y` | number -1000000..1000000 | no | Position y (canvas pixels). |
+| `z` | number -1000000..1000000 | no | Position z (negative = in front of the canvas). |
+| `zoom` | number 1..1000000 | no | Focal length in canvas pixels. |
+| `target` | list of numbers | no | Point of interest x, y, z (the camera looks at it). |
+| `one_node` | boolean | no | true: no point of interest; the camera is turned by orientation and rotations. |
+| `orientation` | list of numbers | no | Orientation: three angles (x, y, z). |
+| `x_rotation` | number -36000..36000 | no | X rotation in degrees. |
+| `y_rotation` | number -36000..36000 | no | Y rotation in degrees. |
+| `depth_of_field` | boolean | no | Blur 3D layers away from the focus distance. |
+| `focus` | number 1..1000000 | no | Focus distance from the camera. |
+| `aperture` | number 0..1000 | no | Blur radius of a layer twice as far as the focus distance. |
+
+### `camera_set`
+
+Change a camera layer: position, point of interest, zoom, depth of field (one undo step).
+
+Only the settings given change. See camera_add.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The camera layer. |
+| `x` | number -1000000..1000000 | no | Position x (canvas pixels). |
+| `y` | number -1000000..1000000 | no | Position y (canvas pixels). |
+| `z` | number -1000000..1000000 | no | Position z (negative = in front of the canvas). |
+| `zoom` | number 1..1000000 | no | Focal length in canvas pixels. |
+| `target` | list of numbers | no | Point of interest x, y, z. |
+| `one_node` | boolean | no | true: no point of interest. |
+| `orientation` | list of numbers | no | Orientation: three angles. |
+| `x_rotation` | number -36000..36000 | no | X rotation in degrees. |
+| `y_rotation` | number -36000..36000 | no | Y rotation in degrees. |
+| `depth_of_field` | boolean | no | Depth of field. |
+| `focus` | number 1..1000000 | no | Focus distance. |
+| `aperture` | number 0..1000 | no | Blur radius at twice the focus distance. |
+
+### `light_add`
+
+Add a light that shades 3D layers (one undo step).
+
+ambient lights every lit 3D layer evenly; parallel shines from its position towards its target; point from its position in every direction; spot like a point light inside a cone towards its target. Each lit 3D layer gets one shade (from its anchor). Animate with light/intensity, light/colour, light/cone, light/feather, 3d/z and position. Answers the layer id.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `kind` | one of: ambient, parallel, point, spot | no | ambient, parallel, point or spot. |
+| `x` | number -1000000..1000000 | no | Position x. |
+| `y` | number -1000000..1000000 | no | Position y. |
+| `z` | number -1000000..1000000 | no | Position z. |
+| `target` | list of numbers | no | Where a parallel or spot light points: x, y, z. |
+| `colour` | colour | no | Light colour. |
+| `intensity` | number 0..10 | no | 1 = 100 %. |
+| `cone` | number 1..179 | no | Spot cone angle in degrees. |
+| `feather` | number 0..1 | no | Share of the spot cone that fades out. |
+
+### `light_set`
+
+Change a light layer (one undo step).
+
+Only the settings given change. See light_add.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The light layer. |
+| `kind` | one of: ambient, parallel, point, spot | no | ambient, parallel, point or spot. |
+| `x` | number -1000000..1000000 | no | Position x. |
+| `y` | number -1000000..1000000 | no | Position y. |
+| `z` | number -1000000..1000000 | no | Position z. |
+| `target` | list of numbers | no | Target x, y, z. |
+| `colour` | colour | no | Light colour. |
+| `intensity` | number 0..10 | no | 1 = 100 %. |
+| `cone` | number 1..179 | no | Spot cone angle. |
+| `feather` | number 0..1 | no | Spot cone feather. |
+
+### `motion_blur_set`
+
+The comp's motion blur: on/off, shutter angle and phase, samples (one undo step).
+
+Layers with their own motion-blur switch (layer_3d motion_blur) are blurred along their motion over the time the shutter is open: shutter_angle degrees of a frame (180 = half), starting shutter_phase degrees from the frame's time (-90 = centred on it for a 180 degree shutter). samples is the most time samples per frame (2..16); a layer that moves little gets fewer, one that stands still none. Answers the settings.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `enabled` | boolean | no | The comp switch. |
+| `shutter_angle` | number 0..720 | no | Degrees of a frame the shutter is open. |
+| `shutter_phase` | number -360..360 | no | Degrees of a frame at which it opens. |
+| `samples` | integer 2..16 | no | Most samples per frame. |
+
+### `puppet_add`
+
+Lay a puppet mesh over a layer (puppet pins come next; one undo step).
+
+The mesh covers what the layer shows, in square cells of `cell` pixels (smaller bends more smoothly). Nothing moves until pins are added and pulled. The layer must be a pixel, shape or text layer without another warp. Answers the mesh size.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `cell` | integer 2..512 | no | Mesh cell size in pixels (default 16). |
+
+### `puppet_remove`
+
+Take a layer's puppet off (the picture shows as it was; one undo step).
+
+The pins and their tracks go. With apply=true the bent picture becomes the layer's pixels first.
+
+*needs an open document, changes the document, can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `apply` | boolean | no | Keep the bent picture as the pixels. |
+
+### `puppet_pin_add`
+
+Put a puppet pin on a layer's picture (one undo step).
+
+x, y are canvas pixels and must lie on the picture. A layer without a puppet gets its mesh first. Answers the pin id; animate it as puppet/pin/<id>.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `x` | number -1000000..1000000 | yes | Canvas x. |
+| `y` | number -1000000..1000000 | yes | Canvas y. |
+| `stiffness` | number 0.05..20 | no | How strongly the pin holds (1 = normal). |
+| `radius` | number 0..1000000 | no | How far the pin reaches in pixels (0 = the whole picture). |
+
+### `puppet_pin_move`
+
+Pull a puppet pin to a canvas point (a key at the playhead when animated).
+
+The picture bends to follow; one undo step. A pin that follows a bone cannot be moved (unbind it with puppet_pin_set bone="").
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `pin` | integer 0..65535 | yes | The pin id. |
+| `x` | number -1000000..1000000 | yes | Canvas x. |
+| `y` | number -1000000..1000000 | yes | Canvas y. |
+
+### `puppet_pin_set`
+
+Change a pin's stiffness, reach or bone (one undo step).
+
+bone: a bone layer the pin follows from now on, or an empty text to free it (it stays where it is).
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `pin` | integer 0..65535 | yes | The pin id. |
+| `stiffness` | number 0.05..20 | no | How strongly the pin holds. |
+| `radius` | number 0..1000000 | no | Reach in pixels (0 = everywhere). |
+| `bone` | text | no | Bone layer id or name; "" = no bone. |
+
+### `puppet_pin_delete`
+
+Take a puppet pin away (and its track; one undo step).
+
+The picture bends to the pins that are left.
+
+*needs an open document, changes the document, can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `pin` | integer 0..65535 | yes | The pin id. |
+
+### `puppet_skin`
+
+Let a puppet's mesh follow bones by weights from their distance (one undo step).
+
+Every mesh point follows up to four of the bones, the nearest most. An empty list takes the skin off. Free pins still pull on top of it.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The puppet layer. |
+| `bones` | list of layers | yes | The bone layers (at most 64). |
+
+### `bone_add`
+
+Add a bone from a joint to a tip (canvas points), optionally inside another bone (one undo step).
+
+A bone is a group: layers moved into it turn with it, child bones too. Turn it by animating its rotation (the joint is its anchor). Answers the layer id.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `x` | number -1000000..1000000 | yes | Joint x. |
+| `y` | number -1000000..1000000 | yes | Joint y. |
+| `tip_x` | number -1000000..1000000 | yes | Tip x. |
+| `tip_y` | number -1000000..1000000 | yes | Tip y. |
+| `parent` | layer | no | A bone or group to put it in. |
+
+### `bone_set`
+
+Change a bone's length (one undo step).
+
+The length is in the bone's own pixels.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The bone. |
+| `length` | number 0..100000 | yes | Length in pixels. |
+
+### `ik_set`
+
+Two-bone inverse kinematics on a bone inside a bone: the pair turns so the tip reaches a target (one undo step).
+
+target_x/target_y are canvas pixels (default: where the tip is); bend picks the side the middle joint bends to. Animate the target as bone/ik_target. enabled=false turns it off.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The end bone (its parent must be a bone). |
+| `enabled` | boolean | no | On (default) or off. |
+| `target_x` | number -1000000..1000000 | no | Target x. |
+| `target_y` | number -1000000..1000000 | no | Target y. |
+| `bend` | boolean | no | true = the middle joint bends clockwise. |
+
+### `modifier_add`
+
+Add a modifier (wiggle, spring, delay, smooth, loop, pingpong, clamp) to a property's track (one undo step).
+
+A property without a track gets one with its value now as a key. Modifiers work after the keys, in list order, and the same time always gives the same value. Settings: wiggle frequency (Hz), amplitude, octaves, seed, roughness; spring frequency (Hz), decay; delay seconds; smooth window (s), samples; loop/pingpong before (1 = also before the first key); clamp min, max. Answers the modifier's index.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `property` | text | yes | Property id (position, rotation, opacity ...). |
+| `kind` | one of: wiggle, spring, delay, smooth, loop, pingpong, clamp | yes | The modifier. |
+| `settings` | list of numbers | no | Its settings in order (see help). |
+
+### `modifier_set`
+
+Change a modifier's settings or switch it on or off (one undo step).
+
+Only what is given changes. Settings out of range are brought into it.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `property` | text | yes | Property id. |
+| `index` | integer 0..15 | yes | The modifier's index. |
+| `settings` | list of numbers | no | Its settings in order. |
+| `enabled` | boolean | no | On or off. |
+
+### `modifier_remove`
+
+Take a modifier off a property's track (one undo step).
+
+The keys stay.
+
+*needs an open document, changes the document, can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `property` | text | yes | Property id. |
+| `index` | integer 0..15 | yes | The modifier's index. |
+
+### `anim_cel_layer`
+
+Make a frame layer for frame-by-frame drawing (one undo step).
+
+A group that is no frame layer yet becomes one: its children become cels shown one after the other from the playhead (bottom child first), each for hold frames. Any other layer (or none) gets a new frame layer above it with one blank cel. Paint with the brush tools on a frame layer and the paint goes into the cel at the playhead. Answers the frame layer and its cels.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | no | A group to turn into a frame layer, or where the new one goes. |
+| `hold` | integer 1..1000 | no | Frames each child shows (default 1). |
+
+### `anim_cel_add`
+
+A new cel at a frame of a frame layer: blank or a copy of the cel there.
+
+layer is the frame layer (or one of its cels; default the selection). The new cel shows from frame (default the playhead) until the next exposure. duplicate: copy the drawing that shows there. Answers the new cel.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | no | The frame layer (or a cel of it). |
+| `duplicate` | boolean | no | Copy the cel that shows (default false: blank). |
+| `frame` | integer -10000000..10000000 | no | Where the cel starts (default: the playhead). |
+
+### `anim_cel_expose`
+
+Show a cel (or a blank frame) from a frame of a frame layer on.
+
+cel is a child of the frame layer, or "blank" for an empty frame. It shows from frame (in the frame layer's own time) until the next exposure.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The frame layer. |
+| `frame` | integer -10000000..10000000 | yes | The frame. |
+| `cel` | text | yes | A cel of the frame layer (id or name) or "blank". |
+
+### `anim_cel_hold`
+
+Set how many frames the cel showing at a frame holds (later ones move).
+
+Changes the exposure that shows at frame (default the playhead); every later exposure moves by the difference, like an exposure sheet.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The frame layer. |
+| `frames` | integer 1..100000 | yes | The hold in frames. |
+| `frame` | integer -10000000..10000000 | no | A frame inside the exposure (default: the playhead). |
+
+### `anim_cel_delete`
+
+Remove the exposure starting at a frame (the cel layer stays).
+
+The drawing before it then holds longer; with ripple the later exposures move up instead.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The frame layer. |
+| `frame` | integer -10000000..10000000 | yes | Where the exposure starts. |
+| `ripple` | boolean | no | Move later exposures up (default false). |
+
+### `anim_remap`
+
+A layer's or clip's own time: start, speed, reverse, loop, freeze, remap, ramp.
+
+Everything inside a group or symbol instance runs on its clock too. start = the frame where the layer's own time zero plays; speed in percent (50 = half speed, twice as long); reverse plays backwards from the end of length; loop = once | loop | pingpong after length frames (0 = the timeline); freeze = hold the layer's own frame (-1 = run again). remap = pairs [frame, own frame, ...]: keys from timeline frames to the layer's frames (replace start/speed/reverse), eased with ease (a NamedEase word: linear, easy_ease ...). ramp = [from frame, to frame, from %, to %]: an eased speed ramp. posterize = steps per second of its own time (stepped motion). clear removes the clock. Answers the clock.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer, group or symbol instance. |
+| `start` | integer -10000000..10000000 | no | Frame where its own time zero plays. |
+| `speed` | number 1..10000 | no | Speed in percent. |
+| `reverse` | boolean | no | Play backwards. |
+| `loop` | one of: once, loop, pingpong | no | What happens after its length. |
+| `length` | integer 0..10000000 | no | Its length in frames (0 = the timeline). |
+| `freeze` | integer -10000000..10000000 | no | Hold this frame of its own time (-1: run again). |
+| `remap` | list of numbers | no | Pairs: timeline frame, own frame. |
+| `ease` | text | no | Ease of the remap keys (default linear). |
+| `ramp` | list of numbers | no | from frame, to frame, from %, to %. |
+| `posterize` | number 0..240 | no | Show only this many frames per second of its own time (choppy, stepped motion); 0 turns it off. |
+| `clear` | boolean | no | Remove the clock. |
+
+### `anim_precomp_make`
+
+Make layers a precomp: a symbol with its own timeline played by an instance.
+
+The layers (default the selection; one group) move into a hidden master and an instance takes their place; their animation plays inside the clip. Give the instance its own time with anim_remap (start, speed, loop ...); place more with anim_precomp_place. Answers the symbol and the instance.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layers` | list of layers | no | The layers (default: the selection). |
+
+### `anim_precomp_place`
+
+Place one more instance of a precomp, starting at a frame.
+
+The new instance plays the symbol's timeline from start (default the playhead), looped with loop. Answers the instance.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `symbol` | integer 0..1000000 | yes | The symbol id. |
+| `start` | integer -10000000..10000000 | no | Frame where it starts (default: the playhead). |
+| `loop` | one of: once, loop, pingpong | no | What happens after its length. |
+
+### `anim_marker_add`
+
+Add a marker (named, coloured) to the timeline or a layer.
+
+At frame (default the playhead). duration in frames makes it a span (a chapter or subtitle length). colour: red, orange, yellow, green, cyan, blue, violet, grey or 0..7. Answers its id.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | no | The name. |
+| `frame` | integer -10000000..10000000 | no | Where (default: the playhead). |
+| `duration` | integer 0..10000000 | no | Length in frames. |
+| `colour` | text | no | Colour name or number. |
+| `layer` | layer | no | A layer marker (default: the timeline's). |
+
+### `anim_marker_set`
+
+Change a marker: name, frame, duration, colour.
+
+Only the given settings change.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `id` | integer 1..1000000 | yes | The marker id. |
+| `name` | text | no | The name. |
+| `frame` | integer -10000000..10000000 | no | Where. |
+| `duration` | integer 0..10000000 | no | Length in frames. |
+| `colour` | text | no | Colour name or number. |
+
+### `anim_marker_delete`
+
+Delete a marker.
+
+One undo step.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `id` | integer 1..1000000 | yes | The marker id. |
+
+### `doc_set_working_space`
+
+Set the linear working space of a 32-bit float document.
+
+The working space says which primaries the document's linear values have: srgb_linear (sRGB / Rec. 709, the default), acescg (AP1 primaries, ACES white) or rec2020_linear. With convert: true every float pixel layer is converted so the colours stay the same; with convert: false (default) the numbers stay and are read as the new space (for a picture that was in that space all along). One undo step. 8-bit and 16-bit documents are refused (their values are display colours).
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `space` | one of: srgb_linear, acescg, rec2020_linear | yes | The new working space. |
+| `convert` | boolean | no | Convert the pixels to keep the colours (default false: keep the numbers). |
+
+### `expression_set`
+
+Give a property an expression, or take it away (one undo step).
+
+The language: numbers, lists of 2 to 4 numbers ([x, y]), + - * / % ** (power), comparisons, && || !, c ? a : b, let name = ..., if (c) { .. } else { .. }; the value is the last line's. Names: value (the keyed value), time (seconds), frame, fps, duration, index, count, thisLayer, layer("Name") or layer(index + 1) with .position .scale .rotation .opacity .anchor .skew .prop("id"), comp.width, comp.height. Functions: wiggle(freq, amount, octaves, amount_per_octave, t), loopOut("cycle"|"pingpong"|"offset"|"continue"), loopIn(..), valueAtTime(t), key(n), keyTime(n), numKeys, linear(t, t0, t1, a, b), ease, easeIn, easeOut, noise(x), random(), random(max), random(min, max), seedRandom(n), sin cos tan asin acos atan atan2 sqrt pow exp log abs floor ceil round sign fract mod min max clamp lerp smoothstep hypot, add sub mul div length normalize dot cross rotate(point, degrees, centre), hslToRgb, rgb, degreesToRadians, radiansToDegrees. Values use the program's units: opacity 0..1, scale 1 = 100 %, rotation in degrees, colours 0..1.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `prop` | text | yes | The property, as in anim_set: position, anchor, scale, rotation, skew, opacity, fill_opacity, filter/N, adjust/N, effect/<slot>/N, shape/fill_colour, text/size and the others anim_get lists. |
+| `expression` | text | no | The expression; empty or left out takes it away (the keys stay). |
+
+### `expression_enable`
+
+Switch a property's expression on or off; it is kept (one undo step).
+
+Off, the property shows its keys again.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `layer` | layer | yes | The layer. |
+| `prop` | text | yes | The property, as in anim_set: position, anchor, scale, rotation, skew, opacity, fill_opacity, filter/N, adjust/N, effect/<slot>/N, shape/fill_colour, text/size and the others anim_get lists. |
+| `on` | boolean | yes | On or off. |
 
 ## Group `view`: Change the view and the selection of layers
 
@@ -4180,13 +5666,14 @@ Only changes how the program shows the picture (and render_screenshot); the docu
 
 ### `quick_mask_options`
 
-Choose what the red quick mask overlay covers.
+Choose what the red quick mask overlay covers and whether closed loops fill.
 
-With protected: false (the default) red covers what is selected; with true it covers what is NOT selected (the protected areas). It only changes how the mask is shown, never the selection. Works whether or not quick mask mode is on.
+With protected: false (the default) red covers what is selected; with true it covers what is NOT selected (the protected areas). It only changes how the mask is shown, never the selection. fill_loops (on by default) makes a quick mask stroke that ends back near its start also fill its inside (clear it when erasing); quick_mask_stroke judges this in canvas pixels as if the view were at 100 %: the stroke must be at least 120 px long, enclose about 40 x 40 px and end within 24 px plus the brush radius of its start. Settings left out keep their value. Works whether or not quick mask mode is on.
 
 | Parameter | Type | Required | What |
 |---|---|---|---|
-| `protected` | boolean | yes | true shows the unselected (protected) areas in red, false shows the selected ones. |
+| `protected` | boolean | no | true shows the unselected (protected) areas in red, false shows the selected ones. |
+| `fill_loops` | boolean | no | true: a stroke that closes a loop also fills its inside; false: strokes only paint where the brush goes. |
 
 ### `channel_show`
 
@@ -4216,19 +5703,19 @@ Viewing aids only: none of them changes the document or can be undone. Only the 
 
 ### `persona_set`
 
-Switch persona (Vector, Pixel, Layout, Export).
+Switch persona (Vector, Pixel, Layout, Effects).
 
-A persona decides which tools and panels are shown. The first tool of the persona becomes the active tool. The AI commands work in any persona.
+A persona decides which tools and panels are shown. The first tool of the persona becomes the active tool. The AI and export commands (file_export, export_run, slices) work in any persona.
 
 | Parameter | Type | Required | What |
 |---|---|---|---|
-| `persona` | one of: Vector, Pixel, Layout, Export | yes | The persona. |
+| `persona` | one of: Vector, Pixel, Layout, Effects | yes | The persona. |
 
 ### `tool_list`
 
 List the tools of the current persona and the active tool.
 
-Tool names are the ones tool_set takes. Mouse tools only matter for people watching: agents change the document through commands, not through tools.
+Tool names are the ones tool_set takes: "tools" is the column people see, "more" the persona's tools left out of it. Mouse tools only matter for people watching: agents change the document through commands, not through tools.
 
 No parameters.
 
@@ -4267,6 +5754,78 @@ name: "Star white 12" finds every "Star white N". first_word: "Star white 12" al
 | `layers` | list of layers | no | The example layers (default: the selected layers). |
 | `by` | one of: name, first_word, colour, kind | yes | What must be alike. |
 
+### `anim_time_set`
+
+Move the playhead to a frame (the document shows that frame).
+
+Every animated property takes its value at that frame. Edits made afterwards on animated properties become keys at this frame. Not an undo step.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `frame` | integer 0..10000000 | yes | The frame (clamped to the timeline). |
+
+### `anim_cel_onion`
+
+Onion skin and light table settings (a view setting, no undo step).
+
+on shows faint drawings before (tinted red) and after (green) the one at the playhead; before/after are how many; opacity of the nearest, falloff per step, tint strength. pin puts a cel on the light table (shown faintly on every frame), unpin takes it off; clear_light_table empties it.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `on` | boolean | no | Onion skin on or off. |
+| `before` | integer 0..8 | no | Drawings before. |
+| `after` | integer 0..8 | no | Drawings after. |
+| `opacity` | number 0..1 | no | Strength of the nearest ghost. |
+| `falloff` | number 0..1 | no | Fade per further ghost. |
+| `tint` | number 0..1 | no | How strongly ghosts are tinted. |
+| `pin` | layer | no | A cel to pin on the light table. |
+| `unpin` | layer | no | A cel to take off the light table. |
+| `clear_light_table` | boolean | no | Empty the light table. |
+
+### `anim_precomp_edit`
+
+Edit a precomp in place (its master shows), or finish with done.
+
+symbol or instance names the precomp. While editing, the timeline shows a breadcrumb; keys made then are the master's, played by every instance. done ends editing and updates the instances.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `symbol` | integer 0..1000000 | no | The symbol id. |
+| `instance` | layer | no | An instance of it. |
+| `done` | boolean | no | Finish editing. |
+
+### `anim_marker_jump`
+
+Move the playhead to the next (or previous) marker.
+
+Timeline markers and those of the selected layers count. Answers the frame, or an error when there is none that way.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `forward` | boolean | no | Next (default) or previous. |
+
+### `view_transform_set`
+
+Set the view transform of a 32-bit float document (screen and picture exports).
+
+standard = the sRGB curve (values above white clip), filmic = a soft curve over 16.5 stops (mid grey 0.18 stays mid grey, highlights roll off), rec709 = the BT.1886 monitor curve (gamma 2.4), pq = Rec. 2020 with the ST 2084 curve (the screen shows an HDR10 preview clipped at 1000 nits and scaled into the SDR range; pictures exported through it hold the HDR10 signal). exposure is in stops (-10..10), gamma raises the display values to 1/gamma (0.2..5). Like the zoom this is no undo step and does not change the picture; it is saved with the document and used by file_export (output_transform: view) and video export. Omitted settings keep their value.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `transform` | one of: standard, filmic, rec709, pq | no | The view transform. |
+| `exposure` | number -10..10 | no | Stops applied before the transform. |
+| `gamma` | number 0.2..5 | no | Display gamma applied after the transform (1 = none). |
+
 ## Group `files`: Open, save and export files
 
 ### `file_folders`
@@ -4289,25 +5848,31 @@ Names, kind (folder, document, picture, other) and size. At most 500 entries.
 
 ### `file_open`
 
-Open a document (.nvp, .psd, .ora, .kra, .svg) or a picture in a new tab.
+Open a document (.nvp, .psd, .ora, .kra, .xcf, .svg, .pdf, .ai, .eps, .ps, .dxf) or a picture in a new tab.
 
-The opened document becomes the active one. Pictures with 16 or 32 bits keep their depth. OpenRaster (.ora) files open with their layers, groups, opacity, visibility and blend modes; KRA (.kra) files open as one flat picture (the layers are not read). Import notes, if any, are returned.
+The opened document becomes the active one. Pictures with 16 or 32 bits keep their depth. OpenRaster (.ora) files open with their layers, groups, opacity, visibility and blend modes; KRA (.kra) and XCF (.xcf) files open with their layers, groups, opacity, visibility, blend modes and layer masks (8 and 16 bits; what cannot be read is listed in `notes`). An animated GIF, PNG (APNG) or WebP opens with one layer per frame, bottom = first frame, each named with its delay ("Frame 2 (80 ms)"). JPEG XL (.jxl) opens with 8 or 16 bits; AVIF cannot be opened (only written). A PDF (or an .ai file saved with PDF compatibility) opens with one artboard per page: paths become editable shapes, text becomes text layers where the font is installed (letter outlines otherwise), pictures become pixel layers; `page` picks one page (default: all pages, up to 300) and `dpi` the resolution (default 96). Encrypted PDFs are refused. An EPS or PostScript file (also an .ai file saved without PDF compatibility) is read by a restricted interpreter into editable shapes and text lines on one page (no file or system operators run; pictures are skipped); an ASCII DXF drawing opens with its layers as groups, blocks expanded, curves as Beziers and text as text layers, sized by its units. Import notes, if any, are returned.
 
 | Parameter | Type | Required | What |
 |---|---|---|---|
 | `path` | text | yes | Absolute path of the file, inside an allowed folder (see file_folders). |
+| `page` | integer 1..100000 | no | PDF only: the page to take, from 1 (default: all pages). |
+| `dpi` | number 18..1200 | no | PDF only: pixels per inch of the canvas (default 96). |
+| `input_space` | one of: srgb_linear, acescg, rec2020_linear | no | Floating-point files (EXR, HDR, 32-bit TIFF): the linear space their values are in. Opened: it becomes the document's working space; placed: the values are converted into the document's working space. Default: the preference (sRGB linear unless changed). |
 
 ### `file_place`
 
 Add a picture file to the open document as a new layer.
 
-Works with PNG, JPEG, WebP, TIFF and SVG (as pixels). Goes into the selected picture frame if one is selected.
+Works with PNG, JPEG, WebP, TIFF, GIF, JPEG XL, SVG, PDF, EPS and DXF (as editable shapes in one group, scaled down to fit; `page` and `dpi` as for file_open); of an animation only the first frame is placed. Goes into the selected picture frame if one is selected.
 
 *needs an open document, changes the document.*
 
 | Parameter | Type | Required | What |
 |---|---|---|---|
 | `path` | text | yes | Absolute path of the file, inside an allowed folder (see file_folders). |
+| `page` | integer 1..100000 | no | PDF only: the page to take, from 1 (default: all pages). |
+| `dpi` | number 18..1200 | no | PDF only: pixels per inch of the canvas (default 96). |
+| `input_space` | one of: srgb_linear, acescg, rec2020_linear | no | Floating-point files (EXR, HDR, 32-bit TIFF): the linear space their values are in. Opened: it becomes the document's working space; placed: the values are converted into the document's working space. Default: the preference (sRGB linear unless changed). |
 
 ### `file_save`
 
@@ -4324,9 +5889,9 @@ Without a path it saves to the file the document came from. A document that was 
 
 ### `file_export`
 
-Export the picture as PNG, JPEG, WebP, TIFF, SVG, PDF, PSD or OpenRaster.
+Export the picture as PNG, JPEG, WebP, TIFF, GIF, AVIF, JPEG XL, SVG, PDF, PSD or OpenRaster, or the layers as an animated GIF/APNG.
 
-The format follows the extension. The result is the whole canvas as it looks (layers, styles and masks included). SVG keeps shapes as shapes (.svgz = the same, gzip-compressed); PDF has one page per artboard; PSD keeps layers, groups, masks and clipping, and the result lists in `notes` what had to be drawn into pictures; OpenRaster (.ora) keeps layers, groups, opacity, visibility and blend modes (masks are applied, adjustment layers left out, as `notes` says). .hdr and .exr are 32-bit floating point. Pictures (PNG, JPEG, WebP, TIFF, HDR, EXR) are composited and written in the background: the answer comes when the file is written, and the program keeps drawing meanwhile.
+The format follows the extension. The result is the whole canvas as it looks (layers, styles and masks included). SVG keeps shapes as shapes (.svgz = the same, gzip-compressed); PDF has one page per artboard; PSD keeps layers, groups, masks and clipping, and the result lists in `notes` what had to be drawn into pictures; OpenRaster (.ora) keeps layers, groups, opacity, visibility and blend modes (masks are applied, adjustment layers left out, as `notes` says). .hdr and .exr are 32-bit floating point. .gif has 256 colours; .avif is lossy (quality = the JPEG quality); .jxl is lossless, 8 or 16 bits. With animation: true a .gif or .png (APNG) gets one frame per visible top-level layer, bottom first; a layer whose name holds "(80 ms)" keeps that delay, the others get frame_delay. Pictures (PNG, JPEG, WebP, TIFF, HDR, EXR, GIF, AVIF, JXL) are composited and written in the background: the answer comes when the file is written, and the program keeps drawing meanwhile.
 
 *needs an open document.*
 
@@ -4342,17 +5907,24 @@ The format follows the extension. The result is the whole canvas as it looks (la
 | `pdf_bleed` | boolean | no | PDF: include each page's bleed. |
 | `pdf_crop_marks` | boolean | no | PDF: draw crop marks. |
 | `pdf_bookmarks` | boolean | no | PDF: a bookmark per page (default true). |
+| `output_transform` | one of: view, none, standard, filmic, rec709, pq | no | 32-bit documents, display-referred pictures (all but EXR, HDR and float TIFF): `view` (default) writes the picture through the document's view transform as the screen shows it (pq writes the HDR10 signal: use a 16-bit PNG); `none` writes the linear values clipped by the sRGB curve as before; a transform name uses that transform with the document's working space, exposure and gamma. Float files always hold the working values. |
 | `pdf_colour` | one of: rgb, gray, cmyk | no | PDF: the colours of the file. cmyk converts everything through the output profile (pdf_profile, else the document's CMYK profile); gray writes one grey channel. Default rgb. |
 | `pdf_standard` | one of: none, x1a, x4, a2b | no | PDF: follow PDF/X-1a:2003, PDF/X-4 (both need cmyk or gray and a CMYK profile) or PDF/A-2b. The export refuses when pdf_preflight finds an error. Default none. |
 | `pdf_profile` | text | no | PDF: absolute path of a CMYK ICC profile to convert to and name as the output intent (default: the document's CMYK profile). |
+| `pdf_impose` | one of: none, spreads, two_up, booklet | no | PDF: lay the pages out on printer sheets: spreads (reading pairs, the first page alone on the right), two_up (pages in order, two to a sheet side) or booklet (saddle stitch: the page count is rounded up to a multiple of four with blanks, sheets nested). Default none. |
+| `pdf_impose_gap` | number 0..200 | no | PDF imposition: space between the two pages of a sheet side, in points (default 0). |
 | `svg_embed_pictures` | boolean | no | SVG: embed pixel layers as PNG pictures. Default true; false leaves them out. |
 | `svg_decimals` | integer 0..6 | no | SVG: digits after the decimal point in numbers, default 3. |
 | `svg_include_hidden` | boolean | no | SVG: also write hidden layers (marked display=none). Default false. |
+| `svg_animate` | boolean | no | SVG: animate with CSS keyframes (position, rotation, scale, skew, anchor, opacity and visibility of the timeline; other animated properties are written as they are at the start). Default false. |
 | `indexed` | boolean | no | PNG only: write an indexed-colour file (8-bit palette with a transparency table) using the document palette (palette_set / palette_extract), or one cut from the picture when the document has none. Default false. |
 | `indexed_colours` | integer 2..256 | no | With indexed and no document palette: how many colours to cut. Default 256. |
 | `dither` | one of: none, floyd_steinberg, bayer | no | With indexed: how rounding to the palette is spread. Default none. |
 | `dither_strength` | integer 0..100 | no | With indexed and a dither: percent, default 100. |
 | `dither_matrix` | integer 2..8 | no | With dither bayer: matrix size 2, 4 or 8 (default 4). |
+| `animation` | boolean | no | GIF and PNG: write the visible top-level layers as the frames of an animation (PNG as APNG). Default false. |
+| `frame_delay` | integer 10..60000 | no | With animation: milliseconds per frame for layers whose name has no "(N ms)". Default 100. |
+| `loops` | integer 0..1000 | no | With animation: how often it plays; 0 = forever (default). |
 | `overwrite` | boolean | no | Replace the file if it exists. Default false. |
 
 ### `pdf_preflight`
@@ -4491,6 +6063,62 @@ A .nvp path gets the embedded document with its layers (a picture becomes a one-
 | `path` | text | yes | Absolute path to write, inside an allowed folder. |
 | `overwrite` | boolean | no | Replace an existing file. |
 
+### `data_merge_load`
+
+Load a CSV, TSV or JSON file as the data source of a data merge.
+
+CSV and TSV follow RFC 4180 (quotes, doubled quotes, line breaks inside quotes); the delimiter is found from the header line. JSON is an array of objects (the keys are the columns), an array of arrays (the first is the header), or an object holding exactly one such array. At most 100000 records and 256 columns; a file over 64 MB is refused. Text containing {Column} takes the column's value; a picture frame whose layer name is {Column} takes the picture file the column names (a path, relative paths are read from the data file's folder; with agents only inside the allowed folders).
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `path` | text | yes | Absolute path of the data file. |
+
+### `data_merge_preview`
+
+Open the document with one record filled in as a new, unsaved tab.
+
+The open document is not changed. Placeholders with no matching column stay as typed and are listed in `notes`.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `record` | integer 1..100000 | no | Record number, counting from 1 (default 1). |
+
+### `data_merge_export`
+
+Write one PDF or PNG per record, or one multi-page PDF of all records.
+
+`path` is a folder for one file per record (made when missing) or, with single_pdf, the PDF file. File names come from `template`: {n} is the record number (zero padded), {Column} a value; unsafe characters become _ and equal names get -2, -3. The PDF settings are the person's (File > Export PDF); pdf_colour, pdf_standard and pdf_impose here apply to this export only. Runs on the UI thread: a thousand records take seconds.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `path` | text | yes | Absolute path: a folder, or with single_pdf the PDF file. |
+| `format` | one of: pdf, png | no | Default pdf. |
+| `single_pdf` | boolean | no | One multi-page PDF for all records (PDF only). Default false. |
+| `first` | integer 1..100000 | no | First record (default 1). |
+| `last` | integer 1..100000 | no | Last record (default: the last one). |
+| `template` | text | no | File name template, default {n}. |
+| `overwrite` | boolean | no | Replace files that exist. Default false. |
+| `pdf_colour` | one of: rgb, gray, cmyk | no | PDF colours (see file_export). |
+| `pdf_standard` | one of: none, x1a, x4, a2b | no | PDF standard (see file_export). |
+| `pdf_impose` | one of: none, spreads, two_up, booklet | no | Impose the pages of a single PDF (see file_export). |
+
+### `package_create`
+
+Collect the document, its fonts and the data merge's files in a folder or zip, with a report.
+
+Fonts are copied only when their licence bits (OS/2 fsType) allow it: installable (0) or editable (8) embedding; preview-and-print-only, restricted and unknown fonts are listed in the report instead. The data file and the pictures it names go to Links/. `path` is the folder that receives `<name> Package` (a folder) or `<name> Package.zip`. Returns the report text.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `path` | text | yes | Absolute path of the folder to make the package in. |
+| `zip` | boolean | no | One zip file instead of a folder. Default false. |
+
 ### `file_export_artboards`
 
 Export every artboard as its own PNG, JPEG, WebP or TIFF file.
@@ -4505,6 +6133,20 @@ path names the first file and decides the format and folder; each artboard becom
 | `quality` | integer 1..100 | no | JPEG quality, default 92. |
 | `bits` | integer 8..16 | no | 8 or 16 bits per channel (PNG and TIFF), default the document's depth. |
 | `overwrite` | boolean | no | Replace files that exist. Default false. |
+
+### `meme_template_save`
+
+Save the open document as a meme template of the person's own.
+
+Fixed text frames become caption boxes (reading order: top to bottom, then left to right) and picture frames become picture slots. Written to the person's template folder as <id>.nvp (id made from the name), or to path when given (must end in .nvp and lie in an allowed folder). Answers the path and the manifest. Pictures in the frames are saved with the template.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | yes | Template name (letters or digits needed). |
+| `path` | text | no | Absolute .nvp path (default: the template folder). |
+| `overwrite` | boolean | no | Replace an existing file at path. |
 
 ### `export_run`
 
@@ -4543,6 +6185,192 @@ The same as the Autosave switch at the right end of the menu bar. When on, the d
 |---|---|---|---|
 | `enabled` | boolean | yes | true turns autosave on, false turns it off. |
 
+### `meme_export`
+
+Export the document for a chat, social or sticker target.
+
+target picks a preset (meme_targets lists them): the picture is resized by the target's rule and, when the target has a byte limit, the highest JPEG quality or the most palette colours that stays under it is searched. Give path (absolute, inside an allowed folder; the extension is added when missing). Agents never touch the system clipboard: Edit > Copy Meme is for the person. deep_fry 1..10 deep-fries the exported picture first (the document is not changed). Returns the size, the setting the search chose, whether the limit is met and notes.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `target` | one of: chat, x, telegram_sticker, whatsapp_sticker, discord_sticker, original | yes | Share target id. |
+| `path` | text | yes | Absolute file path to write (extension added or checked against the target). |
+| `deep_fry` | integer 0..10 | no | Deep fry strength 0..10 (repeated JPEG re-encode with boosted colour). Default 0. |
+| `overwrite` | boolean | no | Replace a file that exists. Default false. |
+
+### `meme_batch`
+
+Export many memes: one file per row of captions, each set into the document's text layers.
+
+layers lists the text layers to fill, in order. rows is a list of texts, one per meme: each is a JSON array of strings (one per layer, e.g. ["top","bottom"]) or a plain text for a single layer. For every row the texts are set, the document is exported for target into folder as <prefix>-001.<ext>, <prefix>-002 ..., and the document is put back as it was (no undo steps are left). Not allowed inside an open transaction. Works headless.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `target` | one of: chat, x, telegram_sticker, whatsapp_sticker, discord_sticker, original | yes | Share target id. |
+| `folder` | text | yes | Absolute folder inside an allowed folder; it must exist. |
+| `layers` | list of layers | yes | The text layers to fill, in order. |
+| `rows` | list of texts | yes | One entry per meme: a JSON array of texts or a plain text (at most 500 rows). |
+| `prefix` | text | no | File name start, default "meme". |
+| `deep_fry` | integer 0..10 | no | Deep fry strength 0..10. Default 0. |
+| `overwrite` | boolean | no | Replace files that exist. Default false. |
+
+### `meme_export_animated`
+
+Export the animation for a chat, social or sticker target (GIF, WebP, APNG, WebM, MP4).
+
+target picks a preset (meme_animations lists them). The frames are composed on the graphics card when the program has one (else by the reference renderer), cut to the target's size and kept; when the target has a byte limit, the best setting that stays under it is searched: picture size, frames per second and colour steps (or quality for video) are lowered step by step, and sticker targets keep their exact size. Targets with a longest length cut the animation to it. path is absolute inside an allowed folder; the extension is added when missing. Waits until the file is written. Answers the size, frames, frames per second, bytes, the setting chosen, whether the limit is met, the seconds it took and notes. Needs an animated document (meme_animate); webm and mp4 need an encoder (see `available` in meme_animations).
+
+*needs an open document, can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `target` | one of: chat, x, telegram_sticker, whatsapp_sticker, discord_sticker, gif, webp, apng, mp4 | yes | Animated share target id. |
+| `path` | text | yes | Absolute file path to write (extension added or checked against the target). |
+| `overwrite` | boolean | no | Replace a file that exists. Default false. |
+| `max_bytes` | integer 1000..1000000000 | no | Largest file in bytes; replaces the target's own limit (sticker targets keep their exact size and only lower colours, frames and quality). |
+
+### `template_save`
+
+Save the open document as an animation template.
+
+Writes a template (.nvp with a template.json manifest). A document without a template manifest gets one: its texts, picture frames and the length become settings. Without path the template goes into the person's templates folder and shows in the gallery. Answers the file and the manifest.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | no | Name of the template (also its id). |
+| `path` | text | no | Absolute path of a .nvp file to write instead. |
+| `overwrite` | boolean | no | Replace an existing file at path. |
+
+### `lottie_export`
+
+Write the document's animation as a Lottie JSON file.
+
+Writes shape layers (paths, rectangles of paths, fills, strokes with dashes, solid and gradient paints, trim paths, repeaters), groups (as precompositions), transforms with their keys and eases, opacity, masks, track mattes, solid fill layers, pictures (embedded PNG) and text (as shapes). Anything else is left out with a note (see docs/TEMPLATES.md). Answers the notes.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `path` | text | yes | Absolute path of the .json file. |
+| `overwrite` | boolean | no | Replace an existing file. |
+
+### `lottie_import`
+
+Open a Lottie JSON animation as a new document.
+
+Reads the supported subset (see lottie_export and docs/TEMPLATES.md) into a new document (a new tab) with editable shapes and keys. Answers the layer count, the length and notes about what was left out.
+
+*changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `path` | text | yes | Absolute path of the .json file. |
+
+### `anim_export_frames`
+
+Write frames of the timeline as numbered PNG files into a folder.
+
+Writes <stem>_00000.png, <stem>_00001.png ... (the number is the frame) for the work area, or first..last. Pictures come from the exact reference renderer, so the same document gives the same bytes on every machine. Existing files of the same names are replaced. Answers the files written.
+
+*needs an open document, can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `folder` | text | yes | An existing folder (absolute path). |
+| `stem` | text | no | The start of the file names (default frame). |
+| `first` | integer 0..10000000 | no | First frame (default: work area start). |
+| `last` | integer 0..10000000 | no | Last frame (default: work area end). |
+
+### `video_export`
+
+Write the timeline as a video, an animated picture or a picture sequence.
+
+Waits until the file is written and answers its size, the encoder used and the frames per second reached. Frames are composed on the graphics card when the program has one (else by the reference renderer). Existing files of the same name are replaced. Use render_queue_add to queue several exports instead.
+
+*needs an open document, can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `format` | one of: png-seq, tiff-seq, exr-seq, gif, apng, webp-anim, prores4444, mp4-av1, webm-av1, mkv-av1, webm-vp9, mp4-h264, mp4-hevc, mkv-ffv1 | yes | png-seq, tiff-seq, exr-seq (numbered pictures in a folder), gif, apng, webp-anim (animated pictures), prores4444 (.mov with alpha), mp4-av1, webm-av1, mkv-av1 (AV1; WebM and Matroska keep alpha), webm-vp9 (VP9 with alpha, needs the system's ffmpeg), mp4-h264, mp4-hevc (only through the graphics card's encoder or the system's ffmpeg; never part of this program), mkv-ffv1 (lossless, system ffmpeg). |
+| `path` | text | yes | The file to write (absolute), or for sequences an existing folder. |
+| `first` | integer 0..10000000 | no | First frame (default: work area start). |
+| `last` | integer 0..10000000 | no | Last frame, included (default: work area end). |
+| `encoder` | one of: auto, cpu, nvenc, ffmpeg | no | auto (default: the graphics card's encoder when it has one for the format, else the built-in one), cpu, nvenc or ffmpeg. |
+| `quality` | integer 0..63 | no | 0 (best, biggest) to 63; default 18 (AV1, VP9, H.264, HEVC). |
+| `alpha` | boolean | no | Keep transparency where the format can (default true). |
+| `background` | text | no | #rrggbb put under transparent parts when the format has no alpha (default black). |
+| `deep` | boolean | no | Sequences: 16 bits per channel (PNG, TIFF). |
+| `loops` | integer 0..65535 | no | Animated pictures: times played, 0 = forever (default). |
+| `stem` | text | no | Sequences: the start of the file names (default frame). |
+| `sound` | boolean | no | Put the timeline's sound in (default true; formats without sound get a .wav next to them). |
+
+### `render_queue_add`
+
+Queue an export of the timeline (runs after the jobs before it).
+
+The job keeps a copy of the document as it is now; later edits do not change it. Answers the job id. Follow it with render_queue_list; stop it with render_queue_cancel.
+
+*needs an open document, can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `format` | one of: png-seq, tiff-seq, exr-seq, gif, apng, webp-anim, prores4444, mp4-av1, webm-av1, mkv-av1, webm-vp9, mp4-h264, mp4-hevc, mkv-ffv1 | yes | png-seq, tiff-seq, exr-seq (numbered pictures in a folder), gif, apng, webp-anim (animated pictures), prores4444 (.mov with alpha), mp4-av1, webm-av1, mkv-av1 (AV1; WebM and Matroska keep alpha), webm-vp9 (VP9 with alpha, needs the system's ffmpeg), mp4-h264, mp4-hevc (only through the graphics card's encoder or the system's ffmpeg; never part of this program), mkv-ffv1 (lossless, system ffmpeg). |
+| `path` | text | yes | The file to write (absolute), or for sequences an existing folder. |
+| `first` | integer 0..10000000 | no | First frame (default: work area start). |
+| `last` | integer 0..10000000 | no | Last frame, included (default: work area end). |
+| `encoder` | one of: auto, cpu, nvenc, ffmpeg | no | auto (default: the graphics card's encoder when it has one for the format, else the built-in one), cpu, nvenc or ffmpeg. |
+| `quality` | integer 0..63 | no | 0 (best, biggest) to 63; default 18 (AV1, VP9, H.264, HEVC). |
+| `alpha` | boolean | no | Keep transparency where the format can (default true). |
+| `background` | text | no | #rrggbb put under transparent parts when the format has no alpha (default black). |
+| `deep` | boolean | no | Sequences: 16 bits per channel (PNG, TIFF). |
+| `loops` | integer 0..65535 | no | Animated pictures: times played, 0 = forever (default). |
+| `stem` | text | no | Sequences: the start of the file names (default frame). |
+| `sound` | boolean | no | Put the timeline's sound in (default true; formats without sound get a .wav next to them). |
+
+### `render_queue_cancel`
+
+Cancel a waiting or running job of the render queue.
+
+A running job stops after the frame it is on and leaves no half-written file.
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `job` | integer 1..1000000000 | yes | The job id. |
+
+### `audio_add`
+
+Add a sound file (WAV, FLAC, Ogg Vorbis, MP3) to the timeline (one undo step).
+
+The file is kept inside the document. It plays from the frame given (default the playhead), goes into video exports and plays with the timeline. Answers the clip id and its length in seconds.
+
+*needs an open document, changes the document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `path` | text | yes | The sound file (absolute path). |
+| `frame` | integer -10000000..10000000 | no | Where it starts on the timeline (default: the playhead). |
+| `gain_db` | number -96..24 | no | Loudness change in decibels (default 0). |
+
+### `anim_marker_write`
+
+Write the timeline markers to a subtitle (.srt) or chapter (.txt) file.
+
+As anim_marker_export, into a file in an allowed folder; overwrite: true to replace one.
+
+*needs an open document.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `format` | one of: srt, chapters | yes | srt or chapters. |
+| `path` | text | yes | The file. |
+| `overwrite` | boolean | no | Replace an existing file. |
+
 ## Group `ai`: Use AI services
 
 ### `ai_services`
@@ -4562,6 +6390,7 @@ This only prepares the request. The person sees a confirmation window and must p
 | Parameter | Type | Required | What |
 |---|---|---|---|
 | `prompt` | text | yes | What the picture shows (up to 4000 characters). |
+| `count` | integer 1..4 | no | Variations: how many pictures one confirmation asks for (default 1). Each is a separate request the service may bill separately; all become layers in one undo step. |
 
 ### `ai_describe`
 
@@ -4586,6 +6415,59 @@ Needs a service that supports it (Stability). Prepares the request; the person c
 | Parameter | Type | Required | What |
 |---|---|---|---|
 | `layer` | layer | yes | A plain pixel layer without a mask. |
+
+### `ai_history_list`
+
+List the AI requests of earlier runs (newest first, at most 50).
+
+Each entry has an id, the service, model, kind of request, the text, the time (seconds since 1970), how it ended (done, failed, cancelled) and whether its picture is still kept in memory for the window's Place again. Keys and pictures are never listed.
+
+No parameters.
+
+### `ai_history_delete`
+
+Delete one entry of the AI history, or all of them.
+
+Give an id from ai_history_list, or all=true to clear the list. This only forgets the record; nothing in the document changes.
+
+*can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `id` | integer 1..9223372036854775807 | no | The entry to delete. |
+| `all` | boolean | no | Delete every entry. |
+
+### `ai_prompt_list`
+
+List the saved prompts of the prompt library.
+
+Names and texts, in the order they were saved. At most 100 prompts of 4000 characters.
+
+No parameters.
+
+### `ai_prompt_save`
+
+Save a prompt under a name (a name already there is replaced), or rename one.
+
+With rename_from, the prompt of that name gets the new name and keeps its text. Without it, text is required and is saved under name. Names are 60 characters at most, case does not matter.
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | yes | The name to save under. |
+| `text` | text | no | The prompt (up to 4000 characters). |
+| `rename_from` | text | no | Rename this saved prompt to name instead. |
+
+### `ai_prompt_delete`
+
+Delete a saved prompt.
+
+Names are matched without regard to case.
+
+*can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | yes | The prompt's name. |
 
 ### `ai_status`
 
@@ -4662,6 +6544,7 @@ Only these. Folders, keys, plugins, AI services, the monitor profile, interface 
 | `snap_to_grid` | boolean | no | Snap to the grid while it is shown. |
 | `snap_to_layers` | boolean | no | Snap to edges and centres of other layers. |
 | `snap_to_canvas` | boolean | no | Snap to page edges and centre. |
+| `snap_to_spacing` | boolean | no | Snap to equal gaps between neighbouring layers while the Move tool drags. |
 | `theme` | one of: system, dark, light, high_contrast | no | Interface look. |
 | `look` | one of: frost, navy, rose | no | Interface colours: frost (the standard), navy or rose. High contrast ignores it. |
 | `resampling` | one of: auto, nearest, bilinear, bicubic, lanczos | no | Default resampling for transforms and resizing. |
@@ -4669,6 +6552,77 @@ Only these. Folders, keys, plugins, AI services, the monitor profile, interface 
 | `pixel_grid` | one of: auto, always, never | no | Lines between pixels at high zoom. |
 | `autosave_minutes` | one of: 0, 1, 2, 5, 10, 30 | no | Crash-recovery copies; 0 = off. |
 | `baseline_grid` | boolean | no | Draw the baseline grids of text frames over the canvas. |
+
+### `swatch_palette_create`
+
+Make a new swatch palette, empty, from colours, from a document colour group or as a copy of another palette.
+
+The name must not be taken (case does not matter) and is cut to 60 characters. At most 100 palettes, 240 colours each; a colour given twice is kept once. Give at most one of colors, from_group and copy_of. The new palette is not chosen unless select is true. Returns its name.
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | yes | The palette's name, as swatch_palette_list shows it (case does not matter). |
+| `colors` | list of texts | no | Colours as #rrggbb. |
+| `from_group` | integer 1..1000000 | no | A colour group of the open document (id from swatch_global_list) whose colours fill the palette. |
+| `copy_of` | text | no | The name of a palette to copy. |
+| `select` | boolean | no | Choose the new palette. Default false. |
+
+### `swatch_palette_rename`
+
+Rename one of the person's swatch palettes.
+
+The new name must not be taken by another palette.
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | yes | The palette's name, as swatch_palette_list shows it (case does not matter). |
+| `new_name` | text | yes | The new name (at most 60 characters). |
+
+### `swatch_palette_delete`
+
+Delete one of the person's swatch palettes for good.
+
+Its file is removed from the configuration folder; this cannot be undone. The last palette cannot be deleted.
+
+*can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | yes | The palette's name, as swatch_palette_list shows it (case does not matter). |
+
+### `swatch_palette_select`
+
+Choose the swatch palette the Swatches panel and the colour pickers show.
+
+The choice is remembered for the next start.
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | yes | The palette's name, as swatch_palette_list shows it (case does not matter). |
+
+### `swatch_palette_add_colours`
+
+Add colours at the end of a swatch palette.
+
+Colours already in the palette are skipped, and nothing is added past 240 colours. Returns how many were added.
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | no | The palette's name (case does not matter). Default: the chosen palette. |
+| `colors` | list of texts | yes | Colours as #rrggbb. |
+
+### `swatch_palette_remove_colours`
+
+Remove colours from a swatch palette.
+
+Colours that are not in the palette are ignored. Returns how many were removed.
+
+*can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | no | The palette's name (case does not matter). Default: the chosen palette. |
+| `colors` | list of texts | yes | Colours as #rrggbb. |
 
 ### `workspace_save`
 
@@ -4721,4 +6675,17 @@ The file is the kind shortcuts_export or the Keyboard Shortcuts window writes. A
 | Parameter | Type | Required | What |
 |---|---|---|---|
 | `path` | text | yes | Absolute path of the file, inside an allowed folder. |
+
+### `script_save`
+
+Save a script in the person's scripts folder.
+
+Checks the script and saves it as <name>.json in the scripts folder (the name is made of letters, digits, - and _). Replaces a saved script of the same name.
+
+*can lose work.*
+
+| Parameter | Type | Required | What |
+|---|---|---|---|
+| `name` | text | yes | The name to save it under. |
+| `script` | text | yes | The script as JSON text. |
 

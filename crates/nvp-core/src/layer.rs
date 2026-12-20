@@ -70,6 +70,18 @@ pub struct Layer {
     /// Text layers: the name follows the words (`text::text_layer_name`) every time the text
     /// changes, until somebody renames the layer (`RenameLayer` clears it).
     pub name_from_text: bool,
+    /// An animated mask: the recipe the layer's mask is drawn from (see `maskshape.rs`).
+    pub mask_shape: Option<Box<crate::maskshape::MaskShape>>,
+    /// A track matte: the layer shows only where the layer directly above it shows (see
+    /// `maskshape.rs`).
+    pub matte: Option<crate::maskshape::MatteMode>,
+    /// 3D switch and settings, motion-blur switch, camera or light (see `space3d.rs`); `None`
+    /// for a plain 2D layer.
+    pub space: Option<Box<crate::space3d::LayerSpace>>,
+    /// Puppet pins that bend the picture (pixel layers; see `rig.rs`).
+    pub puppet: Option<std::sync::Arc<crate::rig::Puppet>>,
+    /// The layer is a bone (groups only; see `rig.rs`).
+    pub bone: Option<Box<crate::rig::Bone>>,
     pub parent: Option<LayerId>,
     /// Bottom first (the order they are painted in).
     pub children: Vec<LayerId>,
@@ -99,6 +111,11 @@ impl Layer {
             group_mode: crate::livegroup::GroupMode::Normal,
             link: None,
             name_from_text: false,
+            mask_shape: None,
+            matte: None,
+            space: None,
+            puppet: None,
+            bone: None,
             parent,
             children: Vec::new(),
         }

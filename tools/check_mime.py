@@ -20,8 +20,12 @@ EXT_MIME = {
     "tif": "image/tiff", "tiff": "image/tiff", "svg": "image/svg+xml",
     "svgz": "image/svg+xml-compressed",
     "psd": "image/vnd.adobe.photoshop", "exr": "image/x-exr", "hdr": "image/vnd.radiance",
-    "ora": "image/openraster", "kra": "application/x-krita",
+    "ora": "image/openraster", "kra": "application/x-krita", "xcf": "image/x-xcf",
     "nvp": "application/x-norsevecpixel-document",
+    "gif": "image/gif", "jxl": "image/jxl",
+    "pdf": "application/pdf", "ai": "application/illustrator",
+    "eps": "image/x-eps", "epsf": "image/x-eps", "ps": "application/postscript",
+    "dxf": "image/vnd.dxf",
     # Camera RAW (names as in shared-mime-info; rwl and raw share Panasonic types there).
     "dng": "image/x-adobe-dng", "cr2": "image/x-canon-cr2", "nef": "image/x-nikon-nef",
     "nrw": "image/x-nikon-nrw", "arw": "image/x-sony-arw", "srf": "image/x-sony-srf",

@@ -12,11 +12,42 @@ pub(crate) struct Engine {
     pub lcx: LayoutContext<[u8; 4]>,
 }
 
+/// The display fonts the program ships (SIL Open Font License 1.1, unmodified; the licence texts
+/// are in `assets/fonts/OFL-*.txt` and in the third-party notices). `(family, file bytes)`, one
+/// entry per file: Oswald is one variable file holding every weight.
+pub const DISPLAY_FONTS: &[(&str, &[u8])] = &[
+    (
+        "Anton",
+        include_bytes!("../../../assets/fonts/Anton-Regular.ttf"),
+    ),
+    (
+        "Oswald",
+        include_bytes!("../../../assets/fonts/Oswald-Variable.ttf"),
+    ),
+    (
+        "Bebas Neue",
+        include_bytes!("../../../assets/fonts/BebasNeue-Regular.ttf"),
+    ),
+    (
+        "Comic Neue",
+        include_bytes!("../../../assets/fonts/ComicNeue-Regular.ttf"),
+    ),
+    (
+        "Comic Neue",
+        include_bytes!("../../../assets/fonts/ComicNeue-Bold.ttf"),
+    ),
+];
+
 /// All fonts the program can use: the system's, plus any added by hand.
 pub struct FontLibrary {
     engine: Mutex<Engine>,
     families: Vec<String>,
+    /// Different for every library and every change of its fonts (caches of laid-out text are
+    /// keyed by it).
+    generation: u64,
 }
+
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl FontLibrary {
     /// No fonts at all (add some with `add_font_data`).
@@ -32,7 +63,31 @@ impl FontLibrary {
     /// Loads every font installed on the system (the standard font folders and the user's own).
     /// This can take a moment with thousands of fonts: call it from a background thread.
     pub fn load_system() -> Self {
-        Self::from_context(FontContext::new())
+        let mut lib = Self::from_context(FontContext::new());
+        lib.add_display_fonts();
+        lib
+    }
+
+    /// Adds the display fonts that ship with the program (`DISPLAY_FONTS`, SIL OFL 1.1). They
+    /// are registered under their own family names only: they never answer for "sans-serif" or
+    /// "serif", so a document that does not ask for them looks as it did before. Returns how
+    /// many font files were added.
+    pub fn add_display_fonts(&mut self) -> usize {
+        let mut added = 0;
+        if let Ok(mut e) = self.engine.lock() {
+            for (_, bytes) in DISPLAY_FONTS {
+                if !e
+                    .fcx
+                    .collection
+                    .register_fonts(Blob::from(bytes.to_vec()), None)
+                    .is_empty()
+                {
+                    added += 1;
+                }
+            }
+        }
+        self.refresh();
+        added
     }
 
     fn from_context(fcx: FontContext) -> Self {
@@ -42,6 +97,7 @@ impl FontLibrary {
                 lcx: LayoutContext::new(),
             }),
             families: Vec::new(),
+            generation: 0,
         };
         lib.refresh();
         lib
@@ -132,6 +188,12 @@ impl FontLibrary {
         names.sort_by_key(|n| n.to_lowercase());
         names.dedup();
         self.families = names;
+        self.generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Changes whenever the fonts of this library change; no two libraries share one.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Family names, sorted without regard to case.

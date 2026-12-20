@@ -1,0 +1,47 @@
+# Flatpak manifest for Norse Vecpixel (prepared, not yet built; see packaging/README.md).
+# Build offline: generate cargo-sources.json from Cargo.lock first (see packaging/flatpak/README.md).
+app-id: no.norsesoftware.norsevecpixel
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: norsevecpixel
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  # Pictures and documents only. Other folders come through the file chooser portal.
+  - --filesystem=xdg-pictures
+  - --filesystem=xdg-documents
+  # API keys for the optional AI services are kept in the desktop's secret service.
+  - --talk-name=org.freedesktop.secrets
+  # Network is used only for the optional AI services (the user's own keys) and the manual
+  # "Check for updates" request. Installing updates is refused outside an AppImage
+  # (crates/nvp-update checks APPIMAGE), so the sandbox is never modified by the program.
+  - --share=network
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/norsevecpixel/cargo
+    CARGO_NET_OFFLINE: 'true'
+modules:
+  - name: norsevecpixel
+    buildsystem: simple
+    build-commands:
+      - cargo --offline build --release --locked -p nvp-app
+      - install -Dm755 target/release/norsevecpixel /app/bin/norsevecpixel
+      - install -Dm644 assets/no.norsesoftware.norsevecpixel.desktop /app/share/applications/no.norsesoftware.norsevecpixel.desktop
+      - install -Dm644 assets/no.norsesoftware.norsevecpixel.metainfo.xml /app/share/metainfo/no.norsesoftware.norsevecpixel.metainfo.xml
+      - install -Dm644 assets/no.norsesoftware.norsevecpixel.mime.xml /app/share/mime/packages/no.norsesoftware.norsevecpixel.xml
+      - install -Dm644 assets/icon/norsevecpixel.png /app/share/icons/hicolor/256x256/apps/no.norsesoftware.norsevecpixel.png
+      - install -Dm644 assets/icons/own/app.svg /app/share/icons/hicolor/scalable/apps/no.norsesoftware.norsevecpixel.svg
+      - install -Dm644 packaging/man/norsevecpixel.1 /app/share/man/man1/norsevecpixel.1
+      - install -Dm644 LICENSE /app/share/licenses/norsevecpixel/LICENSE
+      - install -Dm644 assets/THIRD_PARTY_NOTICES.txt /app/share/doc/norsevecpixel/THIRD_PARTY_NOTICES.txt
+    sources:
+      - type: dir
+        path: ../..
+      # Generated, not committed: python3 flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
+      - cargo-sources.json

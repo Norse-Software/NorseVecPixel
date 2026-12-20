@@ -407,7 +407,13 @@ fn a_pencil_line_with_pen_pressure_has_smooth_sides() {
             tolerance.min(0.6),
         )
     };
-    let new = crate::vectorui::pencil_pressure_outline(&points, &pressure, tolerance, size, 1.0);
+    let new = crate::vectorui::pencil_pressure_outline(
+        &points,
+        &pressure,
+        tolerance,
+        size,
+        &crate::pencurve::PressureCurve::linear(),
+    );
     let (x0, x1) = (points[20].0, points[129].0);
     let (before, after) = (
         upper_roughness(&old, x0, x1, zoom),

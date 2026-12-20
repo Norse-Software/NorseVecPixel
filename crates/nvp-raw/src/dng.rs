@@ -59,6 +59,8 @@ const ANALOG_BALANCE: u16 = 50727;
 const AS_SHOT_NEUTRAL: u16 = 50728;
 const AS_SHOT_WHITE_XY: u16 = 50729;
 const BASELINE_EXPOSURE: u16 = 50730;
+/// ProfileGainTableMap (DNG 1.6): a local tone map written by phone cameras.
+const PROFILE_GAIN_TABLE_MAP: u16 = 52525;
 const ILLUMINANT_1: u16 = 50778;
 const ILLUMINANT_2: u16 = 50779;
 const ACTIVE_AREA: u16 = 50829;
@@ -130,6 +132,99 @@ pub struct ColourInfo {
     pub as_shot_neutral: Option<[f64; 3]>,
     pub as_shot_white_xy: Option<[f64; 2]>,
     pub baseline_exposure: f64,
+    /// ProfileGainTableMap: the local tone map of phone cameras (Apple ProRAW).
+    pub gain_map: Option<std::sync::Arc<GainMap>>,
+}
+
+/// A DNG 1.6 ProfileGainTableMap: per map point a table of gains by pixel weight. The map
+/// covers the picture in fractions of its height and width.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GainMap {
+    pub points_v: usize,
+    pub points_h: usize,
+    pub spacing: [f64; 2],
+    pub origin: [f64; 2],
+    /// Table entries per map point.
+    pub table: usize,
+    /// Weights of R, G, B, the smallest and the largest channel.
+    pub weights: [f32; 5],
+    /// `points_v * points_h * table` gains, row-major.
+    pub gains: Vec<f32>,
+}
+
+impl GainMap {
+    /// Reads the tag's bytes (always big-endian); `None` when they do not fit together.
+    pub fn parse(b: &[u8]) -> Option<GainMap> {
+        let u32_at = |at: usize| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?));
+        let f32_at = |at: usize| Some(f32::from_bits(u32_at(at)?));
+        let f64_at = |at: usize| Some(f64::from_be_bytes(b.get(at..at + 8)?.try_into().ok()?));
+        let (v, h, n) = (
+            u32_at(0)? as usize,
+            u32_at(4)? as usize,
+            u32_at(40)? as usize,
+        );
+        if v == 0 || h == 0 || n < 2 || v > 256 || h > 256 || n > 4096 {
+            return None;
+        }
+        let count = v.checked_mul(h)?.checked_mul(n)?;
+        if b.len() < 64 + count * 4 {
+            return None;
+        }
+        let mut weights = [0f32; 5];
+        for (i, w) in weights.iter_mut().enumerate() {
+            *w = f32_at(44 + 4 * i)?;
+        }
+        let spacing = [f64_at(8)?, f64_at(16)?];
+        let origin = [f64_at(24)?, f64_at(32)?];
+        let gains: Vec<f32> = (0..count)
+            .map(|i| f32_at(64 + 4 * i))
+            .collect::<Option<_>>()?;
+        let ok = weights.iter().all(|w| w.is_finite())
+            && spacing.iter().chain(&origin).all(|x| x.is_finite())
+            && gains.iter().all(|g| g.is_finite() && *g >= 0.0 && *g < 1e4);
+        ok.then_some(GainMap {
+            points_v: v,
+            points_h: h,
+            spacing,
+            origin,
+            table: n,
+            weights,
+            gains,
+        })
+    }
+
+    /// The gain at normalised position (`fx`, `fy`) for a pixel of linear camera values.
+    pub fn gain(&self, fx: f64, fy: f64, rgb: [f32; 3]) -> f32 {
+        let w = self.weights;
+        let (mn, mx) = (
+            rgb[0].min(rgb[1]).min(rgb[2]),
+            rgb[0].max(rgb[1]).max(rgb[2]),
+        );
+        let weight =
+            (w[0] * rgb[0] + w[1] * rgb[1] + w[2] * rgb[2] + w[3] * mn + w[4] * mx).clamp(0.0, 1.0);
+        let at = f64::from(weight) * (self.table - 1) as f64;
+        let i0 = (at.floor() as usize).min(self.table - 2);
+        let t = (at - i0 as f64) as f32;
+        let cell = |r: usize, c: usize| {
+            let base = (r * self.points_h + c) * self.table + i0;
+            self.gains[base] * (1.0 - t) + self.gains[base + 1] * t
+        };
+        let pos = |f: f64, o: f64, sp: f64, n: usize| {
+            let p = if sp > 0.0 { (f - o) / sp } else { 0.0 };
+            let p = p.clamp(0.0, (n - 1) as f64);
+            let i = (p.floor() as usize).min(n.saturating_sub(2));
+            (i, (p - i as f64) as f32)
+        };
+        let (r, tr) = pos(fy, self.origin[0], self.spacing[0], self.points_v);
+        let (c, tc) = pos(fx, self.origin[1], self.spacing[1], self.points_h);
+        let (r1, c1) = (
+            (r + 1).min(self.points_v - 1),
+            (c + 1).min(self.points_h - 1),
+        );
+        let top = cell(r, c) * (1.0 - tc) + cell(r, c1) * tc;
+        let bot = cell(r1, c) * (1.0 - tc) + cell(r1, c1) * tc;
+        top * (1.0 - tr) + bot * tr
+    }
 }
 
 /// Decoded sensor data, normalised: 0 = black level, 1 = white level (the clip point).
@@ -646,6 +741,12 @@ fn colour_info(t: &Tiff) -> ColourInfo {
             .and_then(|v| v.first().copied())
             .filter(|v| v.abs() <= 10.0)
             .unwrap_or(0.0),
+        gain_map: t
+            .ifds
+            .iter()
+            .find_map(|i| i.get(PROFILE_GAIN_TABLE_MAP))
+            .and_then(|e| GainMap::parse(t.bytes(e)))
+            .map(std::sync::Arc::new),
     }
 }
 
@@ -931,4 +1032,52 @@ fn normalise(
         }
     });
     Ok((out, aw, ah))
+}
+
+#[cfg(test)]
+mod gain_map_tests {
+    use super::GainMap;
+
+    /// A 2 x 2 map of 3 entries per point, written the way the tag stores it (big-endian).
+    fn bytes(gains: &[f32]) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend(2u32.to_be_bytes());
+        b.extend(2u32.to_be_bytes());
+        for d in [1.0f64, 1.0, 0.0, 0.0] {
+            b.extend(d.to_be_bytes());
+        }
+        b.extend(3u32.to_be_bytes());
+        for w in [0.0f32, 1.0, 0.0, 0.0, 0.0] {
+            b.extend(w.to_be_bytes());
+        }
+        for g in gains {
+            b.extend(g.to_be_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn gains_follow_brightness_and_place() {
+        let m = GainMap::parse(&bytes(&[
+            4.0, 2.0, 1.0, 4.0, 2.0, 1.0, 4.0, 2.0, 1.0, 4.0, 2.0, 1.0,
+        ]))
+        .expect("parses");
+        // Weight = the green channel: 0 -> first entry, 0.5 -> middle, 1 -> last.
+        assert!((m.gain(0.5, 0.5, [0.0, 0.0, 0.0]) - 4.0).abs() < 1e-5);
+        assert!((m.gain(0.5, 0.5, [0.0, 0.5, 0.0]) - 2.0).abs() < 1e-5);
+        assert!((m.gain(0.5, 0.5, [0.0, 1.0, 0.0]) - 1.0).abs() < 1e-5);
+        assert!((m.gain(0.5, 0.5, [0.0, 0.25, 0.0]) - 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn damaged_maps_are_refused() {
+        let good = bytes(&[1.0; 12]);
+        assert!(GainMap::parse(&good).is_some());
+        assert!(GainMap::parse(&good[..good.len() - 1]).is_none());
+        assert!(GainMap::parse(&[]).is_none());
+        let mut nan = good.clone();
+        let at = good.len() - 4;
+        nan[at..].copy_from_slice(&f32::NAN.to_be_bytes());
+        assert!(GainMap::parse(&nan).is_none());
+    }
 }

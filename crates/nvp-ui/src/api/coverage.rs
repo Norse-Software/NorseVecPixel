@@ -62,10 +62,15 @@ pub const BINDINGS: &[(&str, &[&str])] = &[
     ("RestoreSnapshot", &["snapshot_restore"]),
     ("SetAdjustment", &["adjustment_set"]),
     ("SetArtboards", &["artboard_set", "artboard_delete"]),
+    (
+        "SetAnim",
+        &["anim_set", "anim_key_delete", "anim_setup_set"],
+    ),
     ("SetBlendIf", &["layer_set_blend_if"]),
     ("SetBlendMode", &["layer_set_blend"]),
     ("SetClipped", &["layer_set_clipped"]),
     ("SetColour", &["doc_set_colour"]),
+    ("SetWorkingSpace", &["doc_set_working_space"]),
     ("SetEffects", &["layer_set_effect"]),
     (
         "SetExportSetup",
@@ -102,6 +107,31 @@ pub const BINDINGS: &[(&str, &[&str])] = &[
     ("SetStyles", &["style_add", "style_set_typography"]),
     ("SetTable", &["table_set", "table_set_cell", "table_edit"]),
     ("SetTag", &["layer_set_tag"]),
+    (
+        "SetPuppet",
+        &[
+            "puppet_add",
+            "puppet_remove",
+            "puppet_pin_add",
+            "puppet_pin_move",
+            "puppet_pin_set",
+            "puppet_pin_delete",
+            "puppet_skin",
+        ],
+    ),
+    ("SetBone", &["bone_add", "bone_set", "ik_set"]),
+    ("SetMaskShape", &["layer_mask_shape"]),
+    ("SetMatte", &["layer_matte"]),
+    (
+        "SetSpace",
+        &[
+            "layer_3d",
+            "camera_add",
+            "camera_set",
+            "light_add",
+            "light_set",
+        ],
+    ),
     ("SetLink", &["layer_set_link"]),
     (
         "SetPalette",

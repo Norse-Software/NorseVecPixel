@@ -18,6 +18,9 @@ pub struct InputLog {
     /// The largest force seen in a touch event (pens report their pressure this way).
     max_force: Option<f32>,
     last_pos: Option<egui::Pos2>,
+    /// Events of the tablet's pad (buttons, rings, strips, dials), and the last one in words.
+    pads: u64,
+    pub last_pad: Option<String>,
 }
 
 impl InputLog {
@@ -26,6 +29,14 @@ impl InputLog {
             self.lines.pop_front();
         }
         self.lines.push_back(line);
+    }
+
+    /// Notes an event of the tablet's pad.
+    pub fn pad(&mut self, e: &crate::tablet::PadEvent) {
+        self.pads += 1;
+        let line = pad_words(e);
+        self.last_pad = Some(line.clone());
+        self.push(line);
     }
 
     /// Takes the events of this frame into the log.
@@ -71,6 +82,27 @@ impl InputLog {
     }
 }
 
+/// A pad event in words; buttons are counted from 1 as printed on most tablets.
+pub fn pad_words(e: &crate::tablet::PadEvent) -> String {
+    use crate::tablet::PadEvent as P;
+    match *e {
+        P::Button { button, pressed } => format!(
+            "pad button {} {}",
+            button.saturating_add(1),
+            if pressed { "down" } else { "up" }
+        ),
+        P::Ring { index, angle } => match angle {
+            Some(a) => format!("pad ring {} at {a:.0} degrees", index + 1),
+            None => format!("pad ring {} let go", index + 1),
+        },
+        P::Strip { index, position } => match position {
+            Some(p) => format!("pad strip {} at {:.0} %", index + 1, p * 100.0),
+            None => format!("pad strip {} let go", index + 1),
+        },
+        P::Dial { index, steps } => format!("pad dial {} turned {steps:+.1}", index + 1),
+    }
+}
+
 pub fn window(ctx: &egui::Context, app: &mut Ui) {
     if !app.input_monitor_open {
         return;
@@ -101,6 +133,10 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
             ui.separator();
             ui.label(format!("Pen protocol: {}", app.pen_status));
             ui.label(format!("Pen samples received: {}", app.stylus.samples));
+            ui.label(match &app.input_log.last_pad {
+                Some(last) => format!("Pad events received: {}   last: {last}", app.input_log.pads),
+                None => "No pad events yet (buttons, rings and strips on the tablet)".into(),
+            });
             if !app.pen_outputs.is_empty() {
                 let names: Vec<String> = app
                     .pen_outputs
@@ -185,5 +221,39 @@ mod tests {
             log.feed(&[egui::Event::PointerGone]);
         }
         assert_eq!(log.lines.len(), KEEP);
+    }
+
+    #[test]
+    fn pad_events_are_counted_and_said_in_words() {
+        use crate::tablet::PadEvent as P;
+        let mut log = InputLog::default();
+        log.pad(&P::Button {
+            button: 0,
+            pressed: true,
+        });
+        assert_eq!(log.last_pad.as_deref(), Some("pad button 1 down"));
+        log.pad(&P::Ring {
+            index: 0,
+            angle: Some(90.0),
+        });
+        log.pad(&P::Strip {
+            index: 1,
+            position: None,
+        });
+        log.pad(&P::Dial {
+            index: 0,
+            steps: -1.0,
+        });
+        assert_eq!(log.pads, 4);
+        assert_eq!(log.last_pad.as_deref(), Some("pad dial 1 turned -1.0"));
+        assert!(log.lines.iter().any(|l| l == "pad ring 1 at 90 degrees"));
+        assert!(log.lines.iter().any(|l| l == "pad strip 2 let go"));
+        assert_eq!(
+            pad_words(&P::Button {
+                button: u32::MAX,
+                pressed: false
+            }),
+            format!("pad button {} up", u32::MAX)
+        );
     }
 }

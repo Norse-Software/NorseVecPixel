@@ -221,12 +221,24 @@ pub struct Document {
     pub(crate) revision: u64,
     /// Worked-out pictures of warped layers (see `warp.rs`).
     shown: crate::warp::ShownCache,
+    /// Sharper pictures of text, tables and picture frames shown larger (see `sharp.rs`).
+    pub(crate) sharp: crate::sharp::SharpPictures,
     /// Only in the copy made by `for_render`: the group that draws a layer with effects.
-    render_wrap: HashMap<LayerId, LayerId>,
+    pub(crate) render_wrap: HashMap<LayerId, LayerId>,
     /// What is exported and how (presets, slices).
     pub(crate) export: crate::export::ExportSetup,
     /// The camera RAW file this document was developed from (see `develop.rs`).
     pub(crate) develop: Option<crate::develop::DevelopSource>,
+    /// The meme manifest: which text layers are caption boxes and which picture frames take
+    /// pictures (see `meme.rs`). Not an undo step; saved as `meme.json`.
+    pub(crate) meme: Option<crate::meme::MemeManifest>,
+    /// The animation template manifest: the settings of the form and what they drive (see
+    /// `template.rs`). Not an undo step; saved as `template.json`.
+    pub(crate) template: Option<crate::template::TemplateManifest>,
+    /// Animation: tracks of properties over time (see `anim`). Shared, so copies are cheap.
+    pub(crate) anim: std::sync::Arc<crate::anim::AnimData>,
+    /// Draws animated shapes and text again (installed by the program; see `anim::pose`).
+    pub(crate) anim_painter: Option<std::sync::Arc<dyn crate::anim::AnimPainter>>,
 }
 
 impl Document {
@@ -266,6 +278,8 @@ impl Document {
             info: crate::fields::DocInfo::default(),
             facing: false,
             develop: None,
+            meme: None,
+            template: None,
             snapshots: Vec::new(),
             preview: None,
             artboards: Vec::new(),
@@ -275,8 +289,11 @@ impl Document {
             styles: Default::default(),
             revision: 0,
             shown: Default::default(),
+            sharp: Default::default(),
             render_wrap: HashMap::new(),
             export: Default::default(),
+            anim: Default::default(),
+            anim_painter: None,
         }
     }
 
@@ -293,6 +310,11 @@ impl Document {
             .map(|l| l.id)
             .collect();
         let has_clips = self.layers.iter().flatten().any(|l| l.clipped);
+        let has_mattes = self
+            .layers
+            .iter()
+            .flatten()
+            .any(|l| l.matte.is_some() && self.matte_layer(l.id).is_some());
         // Fill opacity below 1 on layers without effects is plain extra opacity.
         let faded: Vec<LayerId> = self
             .layers
@@ -305,13 +327,28 @@ impl Document {
             })
             .map(|l| l.id)
             .collect();
-        if wrapped.is_empty() && !has_clips && faded.is_empty() && self.smart.is_empty() {
+        if wrapped.is_empty()
+            && !has_clips
+            && !has_mattes
+            && faded.is_empty()
+            && self.smart.is_empty()
+            && !self.has_space()
+        {
             return std::borrow::Cow::Borrowed(self);
         }
         let mut d = self.clone();
         // Smart objects are drawn as pixel layers holding their picture (see `smart.rs`).
         d.expand_smart_for_render();
         d.shown = self.shown.share();
+        d.sharp = self.share_sharp();
+        // 3D layers, motion blur, cameras and lights first: the depth order and the depth of
+        // field groups are in place before mattes, clips and effects wrap layers.
+        if self.has_space() {
+            d.resolve_space();
+        }
+        if has_mattes {
+            d.build_mattes();
+        }
         if has_clips {
             d.group_clip_runs();
         }
@@ -821,6 +858,8 @@ impl Document {
             info: crate::fields::DocInfo::default(),
             facing: false,
             develop: None,
+            meme: None,
+            template: None,
             snapshots: Vec::new(),
             preview: None,
             artboards: Vec::new(),
@@ -831,7 +870,10 @@ impl Document {
             revision: 1,
             export: Default::default(),
             shown: Default::default(),
+            sharp: Default::default(),
             render_wrap: HashMap::new(),
+            anim: Default::default(),
+            anim_painter: None,
         })
         .map(|mut doc: Self| {
             doc.load_smart(smart);
@@ -863,6 +905,17 @@ impl Document {
             .layer(layer)
             .is_some_and(|l| l.kind == LayerKind::Group);
         (alive && self.symbol(id).is_some()).then_some(id)
+    }
+
+    /// Every registered instance group and its symbol, written into `out` (cleared; no
+    /// allocation once it has room). Instances whose group is gone are left out.
+    pub fn instance_pairs(&self, out: &mut Vec<(LayerId, u32)>) {
+        out.clear();
+        for (&l, &s) in &self.instances {
+            if self.layer(l).is_some_and(|x| x.kind == LayerKind::Group) {
+                out.push((l, s));
+            }
+        }
     }
 
     /// The instances of a symbol that exist, in layer order.
@@ -1060,11 +1113,9 @@ impl Document {
     /// The transform from the grid of the picture a layer SHOWS to the canvas: for a warped
     /// layer that picture starts at the warp's frame, otherwise it is the layer's own pixels.
     pub fn display_transform(&self, id: LayerId) -> Transform {
-        let eff = self.effective_transform(id);
-        match self.warp(id).and_then(|w| w.frame()) {
-            Some([x, y, _, _]) => Transform::translate(x as f32, y as f32).then(eff),
-            None => eff,
-        }
+        // A sharp picture drawn `k` times larger in the layer's grid (see `sharp.rs`), or a
+        // warp's frame offset.
+        self.display_pre(id).then(self.effective_transform(id))
     }
 
     /// Pixel data of a pixel layer.
@@ -1527,6 +1578,32 @@ impl Document {
     /// What a live filter layer does.
     pub fn filter(&self, id: LayerId) -> Option<&Filter> {
         self.filters.get(&id)
+    }
+
+    /// The live filter layers whose effect moves by itself over time (`Filter::has_clock`),
+    /// into `out` (cleared first; kept by the caller so posing allocates nothing).
+    pub fn clock_filters(&self, out: &mut Vec<LayerId>) {
+        out.clear();
+        out.extend(
+            self.filters
+                .iter()
+                .filter(|(_, f)| f.has_clock())
+                .map(|(id, _)| *id),
+        );
+        out.sort_unstable();
+    }
+
+    /// Writes the layer's own time (seconds) into a clocked effect; true when it changed. Not an
+    /// edit: the animation does it for every frame.
+    pub fn set_filter_clock(&mut self, id: LayerId, seconds: f32) -> bool {
+        let changed = self
+            .filters
+            .get_mut(&id)
+            .is_some_and(|f| f.set_clock(seconds));
+        if changed {
+            self.revision += 1;
+        }
+        changed
     }
 
     /// Changes what a live filter layer does; returns the previous setting.
@@ -2057,7 +2134,7 @@ impl Document {
         }
     }
 
-    fn siblings_mut(&mut self, parent: Option<LayerId>) -> &mut Vec<LayerId> {
+    pub(crate) fn siblings_mut(&mut self, parent: Option<LayerId>) -> &mut Vec<LayerId> {
         match parent {
             None => &mut self.roots,
             // Callers have already validated that the parent exists.

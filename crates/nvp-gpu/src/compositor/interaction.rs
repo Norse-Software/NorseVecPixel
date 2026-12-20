@@ -184,6 +184,7 @@ pub(super) struct Entry {
     adjust: Option<nvp_core::Adjustment>,
     filter: Option<nvp_core::Filter>,
     fill: Option<nvp_core::FillData>,
+    space: Option<nvp_core::space3d::Shown>,
 }
 
 pub(super) struct Cached {
@@ -835,6 +836,7 @@ impl Compositor {
             adjust: doc.adjustment(id).cloned(),
             filter: doc.filter(id).copied(),
             fill: doc.fill(id).cloned(),
+            space: doc.shown_space(id).cloned(),
         });
         if deep && out.len() < 1_000_000 {
             for &c in &l.children {

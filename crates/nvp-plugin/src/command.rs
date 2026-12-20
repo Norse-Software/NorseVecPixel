@@ -47,8 +47,20 @@ pub struct DocSummary {
     pub selection: Option<[u32; 4]>,
 }
 
-/// The text handed to the plugin.
+/// The text handed to a plugin of interface version 1.
 pub fn command_input(command: &str, doc: &DocSummary, params: &[(String, f32)]) -> String {
+    command_input_with(command, doc, params, 1, serde_json::Map::new())
+}
+
+/// The text handed to the plugin: version `abi`, and for version 2 the parts the command asked
+/// to read (`extra`: `pixels`, `selection`, `contents`) next to the document summary.
+pub fn command_input_with(
+    command: &str,
+    doc: &DocSummary,
+    params: &[(String, f32)],
+    abi: i32,
+    extra: serde_json::Map<String, Value>,
+) -> String {
     let layers: Vec<Value> = doc
         .layers
         .iter()
@@ -63,16 +75,58 @@ pub fn command_input(command: &str, doc: &DocSummary, params: &[(String, f32)]) 
         .collect();
     let params: serde_json::Map<String, Value> =
         params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-    json!({
-        "abi": 1,
+    let mut v = json!({
+        "abi": abi,
         "command": command,
         "params": params,
         "document": {
             "name": doc.name, "width": doc.width, "height": doc.height, "dpi": doc.dpi,
             "selected": doc.selected, "selection": doc.selection, "layers": layers,
         },
+    });
+    if let Value::Object(m) = &mut v {
+        for (k, x) in extra {
+            if !m.contains_key(&k) {
+                m.insert(k, x);
+            }
+        }
+    }
+    v.to_string()
+}
+
+/// The most registry calls one answer may hold.
+pub const MAX_CALLS: usize = 2000;
+
+/// A registry command a version 2 plugin asks the program to run (the same commands agents
+/// use; see `docs/API.md`). The program checks the name, the arguments and the plugin's
+/// permissions before anything runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub name: String,
+    pub args: Value,
+}
+
+fn parse_call(v: &Value) -> Result<Call, String> {
+    let o = v.as_object().ok_or("a call must be an object")?;
+    let name = o
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|n| {
+            !n.is_empty()
+                && n.len() <= 60
+                && n.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        })
+        .ok_or("a call needs \"name\": a command name (a-z, 0-9, _)")?;
+    let args = match o.get("args") {
+        None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+        Some(a @ Value::Object(_)) => a.clone(),
+        Some(_) => return Err("\"args\" must be an object".into()),
+    };
+    Ok(Call {
+        name: name.to_string(),
+        args,
     })
-    .to_string()
 }
 
 /// A layer an operation names: an existing layer by its number, or one made earlier in the same
@@ -154,6 +208,8 @@ pub enum Op {
 pub struct Reply {
     pub ops: Vec<Op>,
     pub message: Option<String>,
+    /// Registry calls (interface version 2), run after the operations, in the same undo step.
+    pub calls: Vec<Call>,
 }
 
 fn text(v: &Value, key: &str, max: usize) -> Result<String, String> {
@@ -344,7 +400,24 @@ pub fn parse_reply(bytes: &[u8]) -> Result<Reply, String> {
         }
         Some(_) => return Err("\"ops\" must be a list".into()),
     };
-    Ok(Reply { ops, message })
+    let calls = match v.get("calls") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(list)) => {
+            if list.len() > MAX_CALLS {
+                return Err(format!("more than {MAX_CALLS} calls"));
+            }
+            list.iter()
+                .enumerate()
+                .map(|(i, c)| parse_call(c).map_err(|e| format!("call {}: {e}", i + 1)))
+                .collect::<Result<Vec<_>, _>>()?
+        }
+        Some(_) => return Err("\"calls\" must be a list".into()),
+    };
+    Ok(Reply {
+        ops,
+        message,
+        calls,
+    })
 }
 
 #[cfg(test)]
@@ -483,5 +556,41 @@ mod tests {
             "no layer is selected"
         );
         assert!(parse_reply(&vec![b' '; MAX_REPLY_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn version_2_answers_carry_registry_calls_and_inputs_carry_reads() {
+        let reply = parse_reply(
+            br##"{"ops": [], "calls": [
+              {"name": "shape_add", "args": {"kind": "ellipse", "rect": [0, 0, 10, 10]}},
+              {"name": "doc_describe"}]}"##,
+        )
+        .unwrap();
+        assert_eq!(reply.calls.len(), 2);
+        assert_eq!(reply.calls[0].name, "shape_add");
+        assert_eq!(reply.calls[1].args, json!({}));
+        for bad in [
+            r#"{"calls": [{"args": {}}]}"#,
+            r#"{"calls": [{"name": "Shape Add"}]}"#,
+            r#"{"calls": [{"name": "x", "args": [1]}]}"#,
+            r#"{"calls": {"name": "x"}}"#,
+        ] {
+            assert!(parse_reply(bad.as_bytes()).is_err(), "{bad}");
+        }
+        let many = format!(
+            r#"{{"calls": [{}]}}"#,
+            vec![r#"{"name": "doc_describe"}"#; MAX_CALLS + 1].join(",")
+        );
+        assert!(parse_reply(many.as_bytes()).is_err());
+        let mut extra = serde_json::Map::new();
+        extra.insert("pixels".into(), json!({"width": 1}));
+        extra.insert("abi".into(), json!(99));
+        let v: Value =
+            serde_json::from_str(&command_input_with("make", &summary(), &[], 2, extra)).unwrap();
+        assert_eq!(
+            v["abi"], 2,
+            "extra parts cannot replace the summary's own fields"
+        );
+        assert_eq!(v["pixels"]["width"], 1);
     }
 }

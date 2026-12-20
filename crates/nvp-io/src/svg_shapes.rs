@@ -23,6 +23,7 @@ use resvg::usvg::{self, tiny_skia_path::PathSegment};
 
 use crate::svg_raster::{self as raster, Affine, Region};
 
+mod anim;
 mod filtergraph;
 mod masks;
 #[cfg(test)]
@@ -60,6 +61,21 @@ pub struct SvgShape {
     /// Layer opacity and blend mode (a group that held only this shape).
     pub opacity: f32,
     pub blend: BlendMode,
+    /// The shape's layer picture when it was drawn ahead of building the layers (on a worker
+    /// thread, so building does not draw it); `None` as the import leaves it.
+    pub drawn: Option<Box<SvgDrawn>>,
+}
+
+/// A shape drawn ahead of building its layer: the shape as placed (with the origin of its
+/// picture) and the picture, for the placement and the picture window it was drawn for. The
+/// builder uses it only when both still match, else it draws the shape itself.
+pub struct SvgDrawn {
+    /// The placement: scale `k`, then moved by (`dx`, `dy`), as `[k, dx, dy]`.
+    pub place: [f32; 3],
+    /// The window of shape space the picture was drawn in (left, top, right, bottom).
+    pub clip: (i32, i32, i32, i32),
+    pub data: VectorData,
+    pub pixels: nvp_core::TiledImage,
 }
 
 /// How much of the page shows, 0..=255, for a rectangle of the page (nothing outside it).
@@ -111,6 +127,9 @@ pub struct SvgPicture {
     /// Straight alpha.
     pub rgba: Vec<u8>,
     pub blend: BlendMode,
+    /// From the picture's own pixels to the page, `[sx, ky, kx, sy, tx, ty]`, for a picture
+    /// kept at its own resolution (PDF import); `None` = placed pixel for pixel at (`x`, `y`).
+    pub to_page: Option<[f32; 6]>,
 }
 
 #[allow(clippy::large_enum_variant)] // short-lived import tree; boxing would only add noise
@@ -540,6 +559,7 @@ fn picture_of(
         h: r.h,
         rgba: r.rgba,
         blend,
+        to_page: None,
     }))
 }
 
@@ -1587,9 +1607,11 @@ fn path_items(p: &usvg::Path, to_canvas: &Affine, ctx: &mut Ctx) -> Vec<SvgItem>
                 global_fill: None,
                 global_stroke: None,
                 overprint: false,
+                repeater: None,
             },
             opacity: 1.0,
             blend: BlendMode::Normal,
+            drawn: None,
         }));
     }
     items
@@ -1621,6 +1643,33 @@ pub fn import_shapes_from_bytes_at(data: &[u8], scale: f32) -> Result<SvgShapes,
     svg::guarded(|| {
         let (tree, labels) = svg::parse_bytes_named(data)?;
         shapes_of(tree, labels, scale)
+    })
+}
+
+/// The scale at which a drawing of `page` pixels is placed on a canvas of `fit` pixels: scaled
+/// down to fit, never up (0.1 at the smallest).
+pub fn fit_scale(page: (u32, u32), fit: (u32, u32)) -> f32 {
+    let (w, h) = (page.0.max(1) as f32, page.1.max(1) as f32);
+    (fit.0 as f32 / w).min(fit.1 as f32 / h).clamp(0.1, 1.0)
+}
+
+/// Reads an SVG file as shapes for placing it on a canvas of `fit` pixels, parsing the file ONCE:
+/// the drawing's size is known right after parsing, so clip paths and masks are drawn at the
+/// placement scale ([`fit_scale`]) in the same pass (`import_shapes` followed by
+/// `import_shapes_from_bytes_at` parsed it twice). Returns the shapes and that scale; the shapes
+/// are the same as `import_shapes_from_bytes_at(bytes, scale)` gives.
+pub fn import_shapes_fitted(path: &Path, fit: (u32, u32)) -> Result<(SvgShapes, f32), IoError> {
+    svg::guarded(|| {
+        let (tree, labels) = svg::parse_named(path)?;
+        let size = tree.size();
+        let (w, h) = (size.width(), size.height());
+        let k = if w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0 {
+            let page = (w.min(MAX_SIDE).ceil() as u32, h.min(MAX_SIDE).ceil() as u32);
+            fit_scale(page, fit)
+        } else {
+            1.0
+        };
+        shapes_of(tree, labels, k).map(|s| (s, k))
     })
 }
 
@@ -1728,6 +1777,9 @@ pub struct SvgOptions {
     pub decimals: u8,
     /// Also write hidden layers (marked `display="none"`).
     pub include_hidden: bool,
+    /// Animate with CSS keyframes: the document is written as it is at the start of the work
+    /// area and animated transforms, opacity and visibility play (see `svg_shapes/anim.rs`).
+    pub animate: bool,
 }
 
 impl Default for SvgOptions {
@@ -1736,6 +1788,7 @@ impl Default for SvgOptions {
             embed_pictures: true,
             decimals: 3,
             include_hidden: false,
+            animate: false,
         }
     }
 }
@@ -2176,6 +2229,8 @@ struct Writer<'a> {
     /// Symbols written as `<symbol>`: symbol id -> (element id, the master's content as
     /// written by a scratch writer, to compare instances with).
     symbols: std::collections::HashMap<u32, Option<(String, String)>>,
+    /// CSS keyframes of an animated export.
+    css: Option<anim::CssAnim>,
 }
 
 impl Writer<'_> {
@@ -2294,6 +2349,17 @@ impl Writer<'_> {
         if !layer.visible && !self.opts.include_hidden {
             return;
         }
+        let wrap = match self.css.as_mut() {
+            Some(c) => c.wrap(self.doc, id),
+            None => None,
+        };
+        let animated_xf = wrap.as_ref().is_some_and(|w| w.transform);
+        let own_t = if animated_xf {
+            nvp_core::anim::xform::layer_transform(self.doc, id, nvp_core::Transform::IDENTITY)
+        } else {
+            layer.transform
+        };
+        let wrap_start = self.out.len();
         let mut attrs = String::new();
         let fx = self.effect_filter(id, &layer.name);
         let mut masks: Vec<String> = Vec::new();
@@ -2301,10 +2367,10 @@ impl Writer<'_> {
             masks.push(m);
         }
         masks.extend(clip_mask);
-        if !layer.visible {
+        if !layer.visible && !wrap.as_ref().is_some_and(|w| w.visible) {
             attrs.push_str(" display=\"none\"");
         }
-        if layer.opacity < 1.0 && !plain {
+        if layer.opacity < 1.0 && !plain && !wrap.as_ref().is_some_and(|w| w.opacity) {
             let _ = write!(attrs, " opacity=\"{}\"", num(layer.opacity));
         }
         if plain {
@@ -2337,8 +2403,8 @@ impl Writer<'_> {
                         layer.name
                     ));
                 }
-                if !layer.transform.is_identity() {
-                    let _ = write!(attrs, " transform=\"{}\"", matrix(layer.transform));
+                if !own_t.is_identity() {
+                    let _ = write!(attrs, " transform=\"{}\"", matrix(own_t));
                 }
                 let children = layer.children.clone();
                 if let Some(sid) = self
@@ -2374,9 +2440,9 @@ impl Writer<'_> {
             }
             _ => {
                 if let Some(v) = self.doc.vector(id).cloned() {
-                    self.shape(&v, layer.transform, &attrs, &title);
-                } else if !self.text_layer(id, layer.transform, &attrs, &title) {
-                    self.picture(id, layer.transform, &attrs, &title);
+                    self.shape(&v, own_t, &attrs, &title);
+                } else if !self.text_layer(id, own_t, &attrs, &title) {
+                    self.picture(id, own_t, &attrs, &title);
                 }
             }
         }
@@ -2389,6 +2455,12 @@ impl Writer<'_> {
                 .map(|f| format!(" filter=\"url(#{f})\""))
                 .unwrap_or_default();
             let _ = writeln!(self.out, "<g{outer}{filter}>\n{inner}</g>");
+        }
+        if let Some(w) = wrap {
+            let inner = self.out.split_off(wrap_start);
+            self.out.push_str(&w.open);
+            self.out.push_str(&inner);
+            self.out.push_str(&w.close);
         }
     }
 
@@ -2552,6 +2624,8 @@ impl Writer<'_> {
     }
 
     fn shape(&mut self, v: &VectorData, t: nvp_core::Transform, attrs: &str, title: &str) {
+        // A repeater's copies are written as plain paths.
+        let v = &*v.expanded();
         let title_el = if title.is_empty() {
             String::new()
         } else {
@@ -2687,6 +2761,7 @@ impl Writer<'_> {
                     global_fill: None,
                     global_stroke: None,
                     overprint: false,
+                    repeater: None,
                 };
                 let line = self.stroke_attrs(s, plan.width);
                 let marks = markers.as_deref().unwrap_or("");
@@ -2997,6 +3072,7 @@ impl Writer<'_> {
             clip_with: None,
             fonts: self.fonts,
             symbols: std::collections::HashMap::new(),
+            css: None,
         };
         w.layers(ids);
         format!("{}\u{0}{}", w.defs, w.out)
@@ -3173,8 +3249,18 @@ pub fn to_svg_fonts(
     }
     let _reset = Reset(DECIMALS.with(std::cell::Cell::get));
     DECIMALS.with(|d| d.set(usize::from(opts.decimals.min(6))));
+    // An animated export writes the document as it is at the start of the work area.
+    let animate = opts.animate && !doc.anim().is_empty();
+    let posed;
+    let doc = if animate {
+        posed = nvp_core::anim::document_at(doc, doc.anim().setup.work_start);
+        &posed
+    } else {
+        doc
+    };
     let (w, h) = doc.canvas_size();
     let mut wr = Writer {
+        css: animate.then(|| anim::CssAnim::new(doc)),
         doc,
         out: String::new(),
         defs: String::new(),
@@ -3190,6 +3276,15 @@ pub fn to_svg_fonts(
     let mut svg = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">\n"
     );
+    if let Some(c) = wr.css.take() {
+        if !c.css.is_empty() {
+            let _ = writeln!(svg, "<style>\n{}</style>", c.css);
+        }
+        wr.notes.extend(c.notes);
+    } else if opts.animate {
+        wr.notes
+            .push("The document has no animation; a still SVG was written.".into());
+    }
     if !wr.defs.is_empty() {
         let _ = writeln!(svg, "<defs>{}</defs>", wr.defs);
     }
@@ -3296,6 +3391,7 @@ mod tests {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         };
         history
             .execute(
@@ -3663,6 +3759,7 @@ mod tests {
                 global_fill: None,
                 global_stroke: None,
                 overprint: false,
+                repeater: None,
             };
             let mut doc = Document::new(200, 100, 72.0);
             let mut history = History::new();
@@ -3748,6 +3845,7 @@ mod tests {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         };
         for brush in [PathBrush::tapered(), PathBrush::stamp(StampShape::Star)] {
             let mut doc = Document::new(200, 100, 72.0);
@@ -4477,5 +4575,44 @@ mod tests {
                 .any(|n| n.contains("Blocks") && n.contains("pixelate")),
             "{notes:?}"
         );
+    }
+
+    /// Placing reads the file once: the scale comes from the parsed size, and the clip masks are
+    /// drawn at it, exactly as the old two-parse way (`import_shapes` + `_from_bytes_at`) did.
+    #[test]
+    fn a_fitted_import_parses_once_and_matches_the_two_parse_way() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200">
+<clipPath id="c"><circle cx="100" cy="100" r="80"/></clipPath>
+<g clip-path="url(#c)"><rect width="200" height="200" fill="#f00"/>
+<rect x="20" y="20" width="50" height="50" fill="#00f"/></g>
+<rect x="250" y="40" width="100" height="100" fill="#0f0"/></svg>"##;
+        let path = std::env::temp_dir().join(format!("nvp-fitted-{}.svg", std::process::id()));
+        std::fs::write(&path, svg).unwrap();
+        for (fit, want_k) in [((100, 100), 0.25), ((800, 800), 1.0), ((10, 10), 0.1)] {
+            crate::svg::PARSES.with(|n| n.set(0));
+            let (found, k) = import_shapes_fitted(&path, fit).unwrap();
+            assert_eq!(
+                crate::svg::PARSES.with(|n| n.get()),
+                1,
+                "{fit:?}: one parse"
+            );
+            assert!((k - want_k).abs() < 1e-6, "{fit:?}: scale {k}");
+            assert_eq!(k, fit_scale(found.size, fit));
+            let old = import_shapes_from_bytes_at(svg.as_bytes(), k).unwrap();
+            assert_eq!(found.size, old.size);
+            assert_eq!(found.stats(), old.stats());
+            let mask = |s: &SvgShapes| {
+                s.items.iter().find_map(|i| match i {
+                    SvgItem::Group(g) => {
+                        g.mask.as_ref().map(|m| (m.scale, m.w, m.h, m.data.clone()))
+                    }
+                    _ => None,
+                })
+            };
+            let (a, b) = (mask(&found).expect("a mask"), mask(&old).expect("a mask"));
+            assert_eq!(a, b, "{fit:?}: the clip mask is drawn at the same scale");
+            assert!((a.0 - k).abs() < 1e-6);
+        }
+        std::fs::remove_file(&path).ok();
     }
 }

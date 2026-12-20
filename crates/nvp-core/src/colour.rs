@@ -184,6 +184,9 @@ pub struct ColorSetup {
     pub intent: Intent,
     /// Paint colours the proof device cannot reproduce.
     pub gamut_warning: bool,
+    /// Working space and view transform of a 32-bit float document (`crate::scene`); ignored
+    /// by 8-bit and 16-bit documents. Absent in older files = sRGB linear, Standard view.
+    pub scene: crate::scene::SceneSetup,
 }
 
 impl ColorSetup {
@@ -246,12 +249,18 @@ impl Command for SetColour {
     }
 
     fn apply(&mut self, doc: &mut Document) -> Result<(), DocError> {
-        self.old = Some(doc.set_colour(self.new.clone()));
+        // The view of a float document is not an undo step (`Document::set_view_settings`):
+        // it stays as it is now whatever this step sets or restores.
+        let view = doc.colour().scene.view;
+        let mut new = self.new.clone();
+        new.scene.view = view;
+        self.old = Some(doc.set_colour(new));
         Ok(())
     }
 
     fn revert(&mut self, doc: &mut Document) -> Result<(), DocError> {
-        if let Some(old) = self.old.take() {
+        if let Some(mut old) = self.old.take() {
+            old.scene.view = doc.colour().scene.view;
             doc.set_colour(old);
         }
         Ok(())

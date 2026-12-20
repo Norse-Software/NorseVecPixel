@@ -16,6 +16,13 @@ impl Ui {
         }
     }
 
+    /// Whether `tool` can be picked in `persona`: it is in the column, or it belongs to the
+    /// persona but is left out of the column (its key, the command palette and the agent API
+    /// still pick it there).
+    pub fn persona_offers(&self, persona: Persona, tool: Tool) -> bool {
+        persona.has_tool(tool) || self.persona_tools(persona).contains(&tool)
+    }
+
     pub(crate) fn set_toolbar(&mut self, persona: Persona, list: Option<Vec<Tool>>) {
         let mut s = self.settings.clone();
         s.toolbars[persona.index()] = list.filter(|l| !l.is_empty());
@@ -414,10 +421,13 @@ pub fn toolbar_window(ctx: &egui::Context, app: &mut Ui) {
             if let Some(i) = remove {
                 list.remove(i);
             }
-            let hidden: Vec<Tool> = Tool::ALL
+            // The persona's own tools first (those left out of its standard column), then
+            // the tools of the other personas.
+            let mut hidden: Vec<Tool> = Tool::ALL
                 .into_iter()
                 .filter(|t| !list.contains(t))
                 .collect();
+            hidden.sort_by_key(|t| !persona.has_tool(*t));
             if !hidden.is_empty() {
                 ui.separator();
                 ui.label("Add a tool");
@@ -488,6 +498,13 @@ mod tests {
         assert_eq!(app.tool, Tool::Brush);
         app.run_action(Action::Tool(Tool::Pen)); // a Vector tool
         assert_eq!(app.tool, Tool::Brush);
+        // A Pixel tool left out of the standard column still answers to its key.
+        assert!(!Persona::Pixel.tools().contains(&Tool::MagicWand));
+        app.run_action(Action::Tool(Tool::MagicWand));
+        assert_eq!(app.tool, Tool::MagicWand);
+        app.run_action(Action::Tool(Tool::Eyedropper));
+        assert_eq!(app.tool, Tool::Eyedropper, "I picks the colour picker");
+        app.run_action(Action::Tool(Tool::Brush));
         let mut s = app.settings.clone();
         s.toolbars[Persona::Pixel.index()] = Some(vec![Tool::Move, Tool::Pen]);
         app.settings = s;
@@ -512,7 +529,10 @@ mod tests {
         );
         let junk =
             crate::settings::Settings::parse("tools_pixel=Nonsense,Alsonot\ntools_vector=\n");
-        assert_eq!(junk.toolbars, <[Option<Vec<Tool>>; 4]>::default());
+        assert_eq!(
+            junk.toolbars,
+            <[Option<Vec<Tool>>; crate::persona::Persona::COUNT]>::default()
+        );
     }
 
     #[test]

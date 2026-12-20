@@ -79,6 +79,7 @@ fn sample() -> Document {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         }),
     )
     .unwrap();
@@ -486,6 +487,7 @@ fn line_doc(opts: nvp_core::StrokeOpts) -> Document {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         }),
     )
     .unwrap();

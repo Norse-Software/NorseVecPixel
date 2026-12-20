@@ -346,12 +346,7 @@ fn text_json(ui: &Ui, id: LayerId, d: &TextData) -> Value {
             "baseline_grid": f.baseline_grid.map(|g| json!({"first": g.first, "step": g.step})),
         })
     });
-    let overflow = ui.doc.text_part(id).is_some_and(|(f, t)| {
-        ui.fonts.get().is_some_and(|lib| {
-            nvp_text::render_in(lib, &t.resolved(ui.doc.styles()), Some(&f))
-                .is_ok_and(|r| r.overflow)
-        })
-    });
+    let overflow = ui.story_overflows(id);
     json!({
         "text": d.text,
         "letters": d.text.chars().count(),
@@ -528,6 +523,7 @@ fn layer_get(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
             nvp_core::WarpKind::Mesh { cols, rows, .. } => {
                 json!({"mesh": [cols, rows]})
             }
+            nvp_core::WarpKind::Triangles { tris, .. } => json!({"puppet": tris.len()}),
         };
         o.insert(
             "warp".into(),

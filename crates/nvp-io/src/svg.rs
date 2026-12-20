@@ -303,7 +303,15 @@ impl Labels {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread started parsing an SVG (tests count parses with it).
+    pub(crate) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn parse_bytes_named(data: &[u8]) -> Result<(usvg::Tree, Labels), IoError> {
+    #[cfg(test)]
+    PARSES.with(|n| n.set(n.get() + 1));
     if data.len() as u64 > MAX_FILE_BYTES {
         return Err(corrupt("the SVG is too large"));
     }

@@ -147,6 +147,24 @@ pub fn tool_placed<'a>(
         .collapsible(false)
         .movable(false)
         .frame(frame(&ctx.global_style()));
+    // Once the window has settled at its first place (a few passes: the first one only
+    // measures it), that place is kept: a window whose contents grow (a section opened, an
+    // animation chosen) grows downwards instead of moving its buttons away from the pointer.
+    if ctx
+        .data(|d| d.get_temp::<egui::Pos2>(pos_key(id)))
+        .is_none()
+    {
+        let shown = ctx.data_mut(|d| {
+            let n = d.get_temp_mut_or_default::<u32>(settle_key(id));
+            *n += 1;
+            *n
+        });
+        if shown > SETTLE_PASSES
+            && let Some(at) = ctx.memory(|m| m.area_rect(id))
+        {
+            ctx.data_mut(|d| d.insert_temp(pos_key(id), at.min));
+        }
+    }
     match ctx.data(|d| d.get_temp::<egui::Pos2>(pos_key(id))) {
         Some(p) => w.current_pos(p),
         // Until the person moves it: where the caller asked (egui's own first place is the top
@@ -158,6 +176,14 @@ pub fn tool_placed<'a>(
 /// Marks a window made by `tool` (its title row moves it).
 fn tool_key(id: egui::Id) -> egui::Id {
     egui::Id::new("dialogshell_tool").with(id)
+}
+
+/// Passes a tool window is shown at its first place before that place is kept.
+const SETTLE_PASSES: u32 = 3;
+
+/// How many passes a tool window has been shown before its place is kept.
+fn settle_key(id: egui::Id) -> egui::Id {
+    egui::Id::new("dialogshell_tool_settle").with(id)
 }
 
 /// Where the person put a tool window.

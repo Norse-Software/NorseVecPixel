@@ -1,0 +1,15 @@
+[package]
+name = "star-ring"
+description = "Example plugin of interface version 2: a menu command that runs the program's commands."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nvp-plugin-sdk = { path = "../../nvp-plugin-sdk" }
+serde_json = "1"

@@ -3,8 +3,14 @@
 // premultiplied copy; `fs_final` finishes the filter and mixes it into the backdrop. Cutout has
 // a third pass, `fs_mid`, between the two (it reads the first result and writes the second).
 
+// The filter kind, fixed per pipeline (a pipeline-overridable constant, set when the pipeline is
+// made). The shader compiler then drops every other kind: with one shader for all kinds, the
+// large window arrays of the median filters cost local memory and registers in EVERY filter's
+// pass (about 8.5 ms for a colour-only filter at 1080p on a fast card, 0.04 ms specialised).
+override KIND: u32 = 0u;
+
 struct Params {
-    kind: u32,
+    kind: u32,                 // the same as KIND (kept for the layout)
     opacity: f32,
     mask_enabled: u32,
     taps: u32,                 // kernel half width / motion half length / pixelate block size
@@ -80,7 +86,7 @@ fn bright(p: vec4<f32>) -> f32 {
 
 // Local contrast weighs neighbours by how close their brightness is (p0.z); clarity does not.
 fn range_weight(d: f32) -> f32 {
-    if (params.kind == 26u) {
+    if (KIND == 26u) {
         return 1.0;
     }
     let s = params.p0.z;
@@ -195,6 +201,40 @@ fn src_pm(q: vec2<i32>) -> vec4<f32> {
 
 fn tap_pm(x: i32, y: i32) -> vec4<f32> {
     return premult(textureLoad(tex_a, vec2<i32>(clamp_x(x), clamp_y(y)), 0));
+}
+
+// The per-channel median of the (2r + 1)-square window around p (edges clamped), premultiplied:
+// the value at index n / 2 of each channel's sorted window, like the CPU's sort. Found by
+// counting, for each window value, how many values lie below it and how many at or below it
+// (the value at sorted index n / 2 is the one with below <= n / 2 < at-or-below). This keeps no
+// window array: a sorted array indexed at run time lives in slow local memory, and counting
+// from the texture cache is several times faster for the radii allowed (<= 4).
+fn median_pm(p: vec2<i32>, r: i32) -> vec4<f32> {
+    let n = (2 * r + 1) * (2 * r + 1);
+    let h = vec4<f32>(f32(n / 2));
+    var m = vec4<f32>(0.0);
+    var found = vec4<bool>(false);
+    for (var cy = -r; cy <= r; cy++) {
+        for (var cx = -r; cx <= r; cx++) {
+            let c = premult(textureLoad(tex_a, vec2<i32>(clamp_x(p.x + cx), clamp_y(p.y + cy)), 0));
+            var below = vec4<f32>(0.0);
+            var upto = vec4<f32>(0.0);
+            for (var dy = -r; dy <= r; dy++) {
+                for (var dx = -r; dx <= r; dx++) {
+                    let q = premult(textureLoad(tex_a, vec2<i32>(clamp_x(p.x + dx), clamp_y(p.y + dy)), 0));
+                    below += select(vec4<f32>(0.0), vec4<f32>(1.0), q < c);
+                    upto += select(vec4<f32>(0.0), vec4<f32>(1.0), q <= c);
+                }
+            }
+            let hit = (below <= h) & (h < upto);
+            m = select(m, c, hit);
+            found = found | hit;
+            if (all(found)) {
+                return m;
+            }
+        }
+    }
+    return m;
 }
 
 // Kuwahara mean at p of the backdrop (nvp-raster::filter::kuwahara_premult_at), premultiplied:
@@ -398,11 +438,590 @@ fn flare_over(px: vec4<f32>, light: vec3<f32>) -> vec4<f32> {
     return unpremult(vec4<f32>(l + dd - l * dd, a + la - la * a));
 }
 
+// ---------------------------------------------------------------------------------------------
+// The effects library (nvp_core::fxlib, CPU reference nvp-raster::fxlib), kinds 32 on. Settings
+// are read with `fxp(i)` from the kernel buffer (in table order); the two blur-based kinds
+// (blur dissolve 38, matte choke 51) keep the Gaussian weights there and read p0 instead.
+
+fn fxp(i: u32) -> f32 {
+    return weight(i);
+}
+
+fn fx_colour(i: u32) -> vec3<f32> {
+    return vec3<f32>(weight(i), weight(i + 1u), weight(i + 2u));
+}
+
+fn fx_luma(p: vec4<f32>) -> f32 {
+    return dot(enc(p.rgb), vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// The soft threshold of transitions (nvp_core::fxlib::reveal).
+fn fx_reveal(progress: f32, v: f32, softness: f32) -> f32 {
+    let s = max(softness, 1e-4);
+    return clamp((progress * (1.0 + s) - v) / s, 0.0, 1.0);
+}
+
+fn fx_half_extent(c: f32, s: f32) -> f32 {
+    return max((abs(c) * params.canvas.x + abs(s) * params.canvas.y) / 2.0, 0.5);
+}
+
+fn fx_fade(p: vec4<f32>, k: f32) -> vec4<f32> {
+    if (k >= 1.0) {
+        return p;
+    }
+    if (k <= 0.0 || p.a <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(p.rgb, p.a * k);
+}
+
+// `top` (working colour, alpha a0) over the straight pixel p.
+fn fx_over(top: vec3<f32>, a0: f32, p: vec4<f32>) -> vec4<f32> {
+    let a = clamp(a0, 0.0, 1.0);
+    let b = premult(p);
+    return unpremult(vec4<f32>(top * a + b.rgb * (1.0 - a), a + b.a * (1.0 - a)));
+}
+
+// A tap of the backdrop where places outside it are transparent (premultiplied).
+fn fx_tap_zero(x: i32, y: i32) -> vec4<f32> {
+    if (x < 0 || y < 0 || x >= params.size.x || y >= params.size.y) {
+        return vec4<f32>(0.0);
+    }
+    return premult(textureLoad(tex_a, vec2<i32>(x, y), 0));
+}
+
+fn fx_bilinear_zero(f: vec2<f32>) -> vec4<f32> {
+    let u = f.x - 0.5;
+    let v = f.y - 0.5;
+    let x0 = floor(u);
+    let y0 = floor(v);
+    let tx = u - x0;
+    let ty = v - y0;
+    let xa = i32(x0);
+    let ya = i32(y0);
+    let p00 = fx_tap_zero(xa, ya);
+    let p10 = fx_tap_zero(xa + 1, ya);
+    let p01 = fx_tap_zero(xa, ya + 1);
+    let p11 = fx_tap_zero(xa + 1, ya + 1);
+    let top = p00 + (p10 - p00) * tx;
+    let bottom = p01 + (p11 - p01) * tx;
+    return top + (bottom - top) * ty;
+}
+
+// Value noise moving along a third axis (nvp_core::fxlib::moving_noise).
+fn fx_moving_noise(px: f32, py: f32, ev: f32, salt: u32, seed: u32) -> f32 {
+    let z0 = floor(ev);
+    let f = ev - z0;
+    let s = f * f * (3.0 - 2.0 * f);
+    let zs = u32(i32(z0)) * 7919u;
+    let a = value_noise(px, py, salt + zs, seed);
+    let b = value_noise(px, py, salt + zs + 7919u, seed);
+    return a + (b - a) * s;
+}
+
+// Layered moving noise (nvp_core::fxlib::fractal).
+fn fx_fractal(px: f32, py: f32, ev: f32, octaves: u32, roughness: f32, style: u32, seed: u32) -> f32 {
+    var sum = 0.0;
+    var norm = 0.0;
+    var amp = 1.0;
+    var freq = 1.0;
+    let n_oct = clamp(octaves, 1u, 8u);
+    for (var o = 0u; o < n_oct; o++) {
+        let n = fx_moving_noise(px * freq, py * freq, ev, o * 131u, seed);
+        var v = n;
+        if (style == 1u) {
+            v = abs(2.0 * n - 1.0);
+        } else if (style == 2u) {
+            v = 1.0 - abs(2.0 * n - 1.0);
+        }
+        sum += amp * v;
+        norm += amp;
+        amp = amp * roughness;
+        freq = freq * 2.0;
+    }
+    return sum / max(norm, 1e-6);
+}
+
+// The cells pattern (nvp-raster::fxlib::cells).
+fn fx_cells(x: f32, y: f32, ev: f32, style: u32, scale: f32, seed: u32) -> f32 {
+    let cx = i32(floor(x));
+    let cy = i32(floor(y));
+    var f1 = 1e9;
+    var f2 = 1e9;
+    var id = vec2<u32>(0u, 0u);
+    let tau = 6.28318530717958647692;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let ix = u32(cx + dx);
+            let iy = u32(cy + dy);
+            let h1 = noise_unit(ix, iy, 21u, seed);
+            let h2 = noise_unit(ix, iy, 22u, seed);
+            let h3 = noise_unit(ix, iy, 23u, seed);
+            let phi = h3 * tau + ev;
+            let px = f32(cx + dx) + 0.5 + 0.4 * cos(phi + h1 * tau);
+            let py = f32(cy + dy) + 0.5 + 0.4 * sin(phi + h2 * tau);
+            let d = length(vec2<f32>(x - px, y - py));
+            if (d < f1) {
+                f2 = f1;
+                f1 = d;
+                id = vec2<u32>(ix, iy);
+            } else if (d < f2) {
+                f2 = d;
+            }
+        }
+    }
+    if (style == 1u) {
+        return 1.0 - clamp((f2 - f1) * scale / 2.0, 0.0, 1.0);
+    }
+    if (style == 2u) {
+        return noise_unit(id.x, id.y, 24u, seed);
+    }
+    return clamp(f1, 0.0, 1.0);
+}
+
+// Hue (degrees), saturation and lightness of a displayed colour (nvp-raster::fxlib::hsl).
+fn fx_hsl(c: vec3<f32>) -> vec3<f32> {
+    let mx = max(max(c.r, c.g), c.b);
+    let mn = min(min(c.r, c.g), c.b);
+    let l = (mx + mn) / 2.0;
+    let d = mx - mn;
+    if (d < 1e-6) {
+        return vec3<f32>(0.0, 0.0, l);
+    }
+    let s = d / max(1.0 - abs(2.0 * l - 1.0), 1e-6);
+    var h = 0.0;
+    if (mx == c.r) {
+        let v = (c.g - c.b) / d;
+        h = 60.0 * (v - 6.0 * floor(v / 6.0));
+    } else if (mx == c.g) {
+        h = 60.0 * ((c.b - c.r) / d + 2.0);
+    } else {
+        h = 60.0 * ((c.r - c.g) / d + 4.0);
+    }
+    return vec3<f32>(h, min(s, 1.0), l);
+}
+
+fn fx_cbcr(c: vec3<f32>) -> vec2<f32> {
+    let y = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+    return vec2<f32>((c.b - y) * 0.564, (c.r - y) * 0.713);
+}
+
+fn fx_wave(f: f32, shape: u32) -> f32 {
+    let tau = 6.28318530717958647692;
+    if (shape == 1u) {
+        let g = f + 0.25;
+        return 2.0 * abs(2.0 * (g - floor(g)) - 1.0) - 1.0;
+    }
+    if (shape == 2u) {
+        return clamp(4.0 * sin(f * tau), -1.0, 1.0);
+    }
+    return sin(f * tau);
+}
+
+// The distance of the iris wipe's shape (0 circle, 1 square, 2 diamond).
+fn fx_metric(d: vec2<f32>, shape: u32) -> f32 {
+    if (shape == 1u) {
+        return max(abs(d.x), abs(d.y));
+    }
+    if (shape == 2u) {
+        return abs(d.x) + abs(d.y);
+    }
+    return length(d);
+}
+
+// One library effect at target pixel `pos` (the backdrop pixel `a`). `KIND` is constant per
+// pipeline, so every other case is dropped when the pipeline is made.
+fn fx_effect(pos: vec2<f32>, a: vec4<f32>) -> vec4<f32> {
+    let p = vec2<i32>(pos);
+    let q = canvas_point(pos);
+    let wf = params.canvas.x;
+    let hf = params.canvas.y;
+    let tau = 6.28318530717958647692;
+    switch (KIND) {
+        case 32u: {
+            // Dissolve: 0 progress, 1 style, 2 size, 3 softness, 4 seed.
+            let style = u32(fxp(1u) + 0.5);
+            let size = fxp(2u);
+            let seed = u32(fxp(4u) + 0.5);
+            var n = 0.0;
+            if (style == 0u) {
+                n = noise_unit(u32(i32(floor(q.x))), u32(i32(floor(q.y))), 7u, seed);
+            } else if (style == 1u) {
+                n = noise_unit(u32(i32(floor(q.x / size))), u32(i32(floor(q.y / size))), 7u, seed);
+            } else {
+                n = value_noise(q.x / size, q.y / size, 7u, seed);
+            }
+            return fx_fade(a, fx_reveal(fxp(0u), n, fxp(3u)));
+        }
+        case 33u: {
+            // Linear wipe: 0 progress, 1 angle, 2 feather.
+            let ang = radians(fxp(1u));
+            let cs = cos(ang);
+            let sn = sin(ang);
+            let e = fx_half_extent(cs, sn);
+            let u = (q.x - wf / 2.0) * cs + (q.y - hf / 2.0) * sn;
+            return fx_fade(a, fx_reveal(fxp(0u), (u + e) / (2.0 * e), fxp(2u) / (2.0 * e)));
+        }
+        case 34u: {
+            // Iris wipe: 0 progress, 1 shape, 2-3 centre, 4 feather.
+            let shape = u32(fxp(1u) + 0.5);
+            let c = vec2<f32>(fxp(2u) * wf, fxp(3u) * hf);
+            let reach = max(max(max(fx_metric(-c, shape), fx_metric(vec2<f32>(wf, 0.0) - c, shape)),
+                max(fx_metric(vec2<f32>(0.0, hf) - c, shape), fx_metric(vec2<f32>(wf, hf) - c, shape))), 1.0);
+            let m = fx_metric(q - c, shape);
+            return fx_fade(a, fx_reveal(fxp(0u), m / reach, fxp(4u) / reach));
+        }
+        case 35u: {
+            // Clock wipe: 0 progress, 1 start angle, 2-3 centre, 4 feather (degrees), 5 reverse.
+            let c = vec2<f32>(fxp(2u) * wf, fxp(3u) * hf);
+            let turn = (atan2(q.y - c.y, q.x - c.x) - radians(fxp(1u))) / tau;
+            var v = turn - floor(turn);
+            if (fxp(5u) >= 0.5) {
+                v = 1.0 - v;
+            }
+            return fx_fade(a, fx_reveal(fxp(0u), v, fxp(4u) / 360.0));
+        }
+        case 36u: {
+            // Slide: 0 progress, 1 direction, 2 distance (percent).
+            let ang = radians(fxp(1u));
+            let cs = cos(ang);
+            let sn = sin(ang);
+            let d = (abs(cs) * wf + abs(sn) * hf) * fxp(2u) / 100.0 * (1.0 - fxp(0u));
+            return unpremult(fx_bilinear_zero(pos + vec2<f32>(d * cs, d * sn)));
+        }
+        case 37u: {
+            // Zoom in: 0 progress, 1 start size, 2-3 centre, 4 fade.
+            let c = vec2<f32>(fxp(2u) * wf, fxp(3u) * hf);
+            let s = fxp(1u) + (1.0 - fxp(1u)) * fxp(0u);
+            if (abs(s) < 1e-4) {
+                return vec4<f32>(0.0);
+            }
+            var fade = 1.0;
+            if (fxp(4u) >= 0.5) {
+                fade = fxp(0u);
+            }
+            return fx_fade(unpremult(fx_bilinear_zero(c + (pos - c) / s)), fade);
+        }
+        case 38u: {
+            // Blur dissolve, vertical pass (p0: progress, radius; the kernel = the weights).
+            let r = i32(params.taps);
+            var acc = vec4<f32>(0.0);
+            for (var k = 0; k <= 2 * r; k++) {
+                acc += weight(u32(k)) * textureLoad(tex_t, vec2<i32>(p.x, clamp_y(p.y + k - r)), 0);
+            }
+            return fx_fade(unpremult(acc), params.p0.x);
+        }
+        case 39u: {
+            // Brightness wipe: 0 progress, 1 map, 2 angle, 3 softness, 4 invert, 5 cloud size, 6 seed.
+            let source = u32(fxp(1u) + 0.5);
+            var v = 0.0;
+            if (source == 0u) {
+                v = fx_luma(a);
+            } else if (source == 1u) {
+                let ang = radians(fxp(2u));
+                let cs = cos(ang);
+                let sn = sin(ang);
+                let e = fx_half_extent(cs, sn);
+                v = ((q.x - wf / 2.0) * cs + (q.y - hf / 2.0) * sn + e) / (2.0 * e);
+            } else if (source == 2u) {
+                let half_diag = sqrt(wf * wf + hf * hf) / 2.0;
+                v = min(length(q - vec2<f32>(wf / 2.0, hf / 2.0)) / half_diag, 1.0);
+            } else {
+                v = fx_fractal(q.x / fxp(5u), q.y / fxp(5u), 0.0, 4u, 0.5, 0u, u32(fxp(6u) + 0.5));
+            }
+            if (fxp(4u) >= 0.5) {
+                v = 1.0 - v;
+            }
+            return fx_fade(a, fx_reveal(fxp(0u), v, fxp(3u)));
+        }
+        case 40u: {
+            // Fold away: 0 progress, 1 angle, 2 shade, 3-5 back colour, 6 back amount.
+            let ang = radians(fxp(1u));
+            let cs = cos(ang);
+            let sn = sin(ang);
+            let e = fx_half_extent(cs, sn);
+            let line = -e + 2.0 * e * fxp(0u);
+            let u = (pos.x - wf / 2.0) * cs + (pos.y - hf / 2.0) * sn;
+            if (u >= line) {
+                return vec4<f32>(0.0);
+            }
+            let flat_pm = premult(a);
+            let k = 2.0 * (line - u);
+            let flap = fx_bilinear_zero(pos + vec2<f32>(k * cs, k * sn));
+            if (flap.a <= 0.0) {
+                return a;
+            }
+            let f = unpremult(flap);
+            let lit = 1.0 - fxp(2u) * 0.6 * (1.0 - clamp((line - u) / (0.3 * e), 0.0, 1.0));
+            let shown = vec3<f32>(enc(f.rgb));
+            let c = dec(clamp(mix(shown, fx_colour(3u), fxp(6u)) * lit, vec3<f32>(0.0), vec3<f32>(1.0)));
+            let fa = flap.a;
+            return unpremult(vec4<f32>(c * fa + flat_pm.rgb * (1.0 - fa), fa + flat_pm.a * (1.0 - fa)));
+        }
+        case 41u: {
+            // Colour ramp: 0 shape, 1-2 start, 3-4 end, 5-7 / 8-10 colours, 11 opacity.
+            let s = vec2<f32>(fxp(1u) * wf, fxp(2u) * hf);
+            let e = vec2<f32>(fxp(3u) * wf, fxp(4u) * hf);
+            let d = e - s;
+            let len2 = max(dot(d, d), 1e-6);
+            var t = dot(q - s, d) / len2;
+            if (u32(fxp(0u) + 0.5) == 1u) {
+                t = length(q - s) / max(sqrt(len2), 1e-3);
+            }
+            let c = mix(fx_colour(5u), fx_colour(8u), clamp(t, 0.0, 1.0));
+            return fx_over(dec(c), fxp(11u), a);
+        }
+        case 42u: {
+            // Four-point colour: (x, y, colour) at 0, 5, 10, 15; 20 blend, 21 opacity.
+            let diag = max(sqrt(wf * wf + hf * hf), 1.0);
+            var acc = vec3<f32>(0.0);
+            var sum = 0.0;
+            for (var i = 0u; i < 4u; i++) {
+                let b = i * 5u;
+                let pt = vec2<f32>(fxp(b) * wf, fxp(b + 1u) * hf);
+                let d = max(length(q - pt) / diag, 1e-6);
+                let wt = 1.0 / (pow(d, fxp(20u)) + 1e-6);
+                acc += wt * fx_colour(b + 2u);
+                sum += wt;
+            }
+            return fx_over(dec(acc / sum), fxp(21u), a);
+        }
+        case 43u: {
+            // Checkerboard: 0 size, 1 angle, 2-3 offset, 4-6 / 7-9 colours, 10 opacity.
+            let ang = radians(fxp(1u));
+            let v = pattern_value(1u, 2.0 * fxp(0u), cos(ang), sin(ang), q.x - fxp(2u), q.y - fxp(3u));
+            return fx_over(dec(mix(fx_colour(4u), fx_colour(7u), v)), fxp(10u), a);
+        }
+        case 44u: {
+            // Grid: 0 size, 1 width, 2 angle, 3-4 offset, 5-7 line, 8 line opacity, 9-11
+            // background, 12 its opacity.
+            let ang = radians(fxp(2u));
+            let cs = cos(ang);
+            let sn = sin(ang);
+            let size = fxp(0u);
+            let lw = fxp(1u);
+            let pp = q - vec2<f32>(fxp(3u), fxp(4u));
+            let fu = (pp.x * cs + pp.y * sn) / size + 0.5;
+            let fv = (-pp.x * sn + pp.y * cs) / size + 0.5;
+            let du = abs(fu - floor(fu) - 0.5) * size;
+            let dv = abs(fv - floor(fv) - 0.5) * size;
+            var cov = 0.0;
+            if (lw > 0.0) {
+                cov = max(clamp(lw / 2.0 + 0.5 - du, 0.0, 1.0), clamp(lw / 2.0 + 0.5 - dv, 0.0, 1.0));
+            }
+            let l = cov * fxp(8u);
+            let ba = fxp(12u);
+            let ga = l + ba * (1.0 - l);
+            if (ga <= 0.0) {
+                return a;
+            }
+            let c = (dec(fx_colour(5u)) * l + dec(fx_colour(9u)) * ba * (1.0 - l)) / ga;
+            return fx_over(c, ga, a);
+        }
+        case 45u: {
+            // Fractal clouds: 0 size, 1 detail, 2 roughness, 3 contrast, 4 brightness, 5 style,
+            // 6 evolution, 7 speed, 8 seed, 9-11 / 12-14 colours, 15 opacity, 16 clock.
+            let ev = fxp(6u) + fxp(7u) * fxp(16u);
+            let v0 = fx_fractal(q.x / fxp(0u), q.y / fxp(0u), ev, u32(fxp(1u) + 0.5), fxp(2u), u32(fxp(5u) + 0.5), u32(fxp(8u) + 0.5));
+            let v = clamp((v0 - 0.5) * fxp(3u) + 0.5 + fxp(4u), 0.0, 1.0);
+            return fx_over(dec(mix(fx_colour(9u), fx_colour(12u), v)), fxp(15u), a);
+        }
+        case 46u: {
+            // Cells: 0 size, 1 style, 2 evolution, 3 speed, 4 seed, 5-7 / 8-10 colours,
+            // 11 opacity, 12 clock.
+            let ev = fxp(2u) + fxp(3u) * fxp(12u);
+            let v = fx_cells(q.x / fxp(0u), q.y / fxp(0u), ev, u32(fxp(1u) + 0.5), fxp(0u), u32(fxp(4u) + 0.5));
+            return fx_over(dec(mix(fx_colour(5u), fx_colour(8u), v)), fxp(11u), a);
+        }
+        case 47u: {
+            // Rays: 0 style, 1-2 centre, 3 count, 4 width, 5 softness, 6 rotation, 7 speed,
+            // 8-10 colour, 11 opacity, 12 clock.
+            let count = fxp(3u);
+            let soft = max(fxp(5u), 1e-3);
+            var f = 0.0;
+            if (u32(fxp(0u) + 0.5) == 1u) {
+                let ang = radians(fxp(6u));
+                let cs = cos(ang);
+                let sn = sin(ang);
+                let period = 2.0 * fx_half_extent(cs, sn) / count;
+                f = (q.x * cs + q.y * sn) / period - fxp(7u) * fxp(12u) / 360.0;
+            } else {
+                let c = vec2<f32>(fxp(1u) * wf, fxp(2u) * hf);
+                let turn = (fxp(6u) + fxp(7u) * fxp(12u)) / 360.0;
+                f = (atan2(q.y - c.y, q.x - c.x) / tau - turn) * count;
+            }
+            f = f - floor(f);
+            let dist = abs(2.0 * f - 1.0);
+            let k = clamp((fxp(4u) - dist) / soft + 0.5, 0.0, 1.0);
+            return fx_over(dec(fx_colour(8u)), k * fxp(11u), a);
+        }
+        case 48u: {
+            // Colour screen key: 0-2 key, 3 tolerance, 4 softness, 5 spill.
+            if (a.a <= 0.0) {
+                return a;
+            }
+            let key = fx_colour(0u);
+            var e = enc(a.rgb);
+            let d = length(fx_cbcr(e) - fx_cbcr(key));
+            let k = clamp((d - fxp(3u)) / max(fxp(4u), 1e-4), 0.0, 1.0);
+            let spill = fxp(5u);
+            if (key.r >= key.g && key.r >= key.b) {
+                e.r -= spill * max(e.r - (e.g + e.b) / 2.0, 0.0);
+            } else if (key.g >= key.b) {
+                e.g -= spill * max(e.g - (e.b + e.r) / 2.0, 0.0);
+            } else {
+                e.b -= spill * max(e.b - (e.r + e.g) / 2.0, 0.0);
+            }
+            return vec4<f32>(dec(e), a.a * k);
+        }
+        case 49u: {
+            // Brightness key: 0 threshold, 1 softness, 2 keep dark.
+            let l = fx_luma(a);
+            let soft = max(fxp(1u), 1e-4);
+            var k = (l - fxp(0u)) / soft + 0.5;
+            if (fxp(2u) >= 0.5) {
+                k = (fxp(0u) - l) / soft + 0.5;
+            }
+            return fx_fade(a, clamp(k, 0.0, 1.0));
+        }
+        case 50u: {
+            // Colour range key: 0-2 colour, 3 hue, 4 saturation, 5 lightness, 6 softness, 7 invert.
+            let key = fx_hsl(fx_colour(0u));
+            let c = fx_hsl(enc(a.rgb));
+            var dh = abs(c.x - key.x);
+            dh = min(dh, 360.0 - dh);
+            if (c.y < 1e-4 || key.y < 1e-4) {
+                dh = 0.0;
+            }
+            let m = max(max(dh / max(fxp(3u), 1e-4), abs(c.y - key.y) / max(fxp(4u), 1e-4)), abs(c.z - key.z) / max(fxp(5u), 1e-4));
+            var k = clamp((m - 1.0) / max(fxp(6u), 1e-4), 0.0, 1.0);
+            if (fxp(7u) >= 0.5) {
+                k = 1.0 - k;
+            }
+            return fx_fade(a, k);
+        }
+        case 51u: {
+            // Matte choke, vertical pass (p0: softness, choke; the kernel = the weights).
+            let r = i32(params.taps);
+            var acc = vec4<f32>(0.0);
+            for (var k = 0; k <= 2 * r; k++) {
+                acc += weight(u32(k)) * textureLoad(tex_t, vec2<i32>(p.x, clamp_y(p.y + k - r)), 0);
+            }
+            let b = unpremult(acc);
+            let choke = params.p0.y;
+            let al = clamp((acc.a - (0.5 + 0.45 * choke)) / (1.0 - 0.9 * abs(choke)) + 0.5, 0.0, 1.0);
+            if (al <= 0.0) {
+                return vec4<f32>(0.0);
+            }
+            if (a.a > 0.0) {
+                return vec4<f32>(a.rgb, al);
+            }
+            return vec4<f32>(b.rgb, al);
+        }
+        case 52u: {
+            // Displace: 0-1 shift, 2 map, 3 cloud size, 4 seed, 5 evolution, 6 speed, 7 clock.
+            var m = 0.0;
+            if (u32(fxp(2u) + 0.5) == 0u) {
+                m = fx_luma(a);
+            } else {
+                let ev = fxp(5u) + fxp(6u) * fxp(7u);
+                m = fx_fractal(pos.x / fxp(3u), pos.y / fxp(3u), ev, 3u, 0.5, 0u, u32(fxp(4u) + 0.5));
+            }
+            let k = 2.0 * m - 1.0;
+            return unpremult(sample_bilinear(pos + k * vec2<f32>(fxp(0u), fxp(1u))));
+        }
+        case 53u: {
+            // Wave warp: 0 height, 1 length, 2 direction, 3 speed, 4 phase, 5 shape, 6 clock.
+            let ang = radians(fxp(2u));
+            let cs = cos(ang);
+            let sn = sin(ang);
+            let ph = fxp(4u) / 360.0 - fxp(3u) * fxp(6u);
+            let f0 = (pos.x * cs + pos.y * sn) / max(fxp(1u), 1.0) + ph;
+            let wv = fx_wave(f0 - floor(f0), u32(fxp(5u) + 0.5));
+            let amp = fxp(0u);
+            return unpremult(sample_bilinear(pos + vec2<f32>(-sn * amp * wv, cs * amp * wv)));
+        }
+        case 54u: {
+            // Colour fringe: 0 amount, 1 angle, 2 mode, 3-4 centre.
+            let amount = fxp(0u);
+            let ang = radians(fxp(1u));
+            var o = vec2<f32>(cos(ang), sin(ang)) * amount;
+            if (u32(fxp(2u) + 0.5) == 1u) {
+                let c = vec2<f32>(fxp(3u) * wf, fxp(4u) * hf);
+                let half_diag = max(sqrt(wf * wf + hf * hf) / 2.0, 1.0);
+                o = (pos - c) / half_diag * amount;
+            }
+            let r = sample_bilinear(pos + o);
+            let g = premult(a);
+            let b = sample_bilinear(pos - o);
+            return unpremult(vec4<f32>(r.r, g.g, b.b, max(max(r.a, g.a), b.a)));
+        }
+        case 55u: {
+            // Old screen: 0 spacing, 1 thickness, 2 darkness, 3 curvature, 4 dark corners,
+            // 5 flicker, 6 roll speed, 7 clock.
+            let hw = wf / 2.0;
+            let hh = hf / 2.0;
+            let n = vec2<f32>((pos.x - hw) / hw, (pos.y - hh) / hh);
+            let r2 = dot(n, n);
+            let kk = 1.0 + fxp(3u) * 0.25 * r2;
+            let src = vec2<f32>(hw + n.x * kk * hw, hh + n.y * kk * hh);
+            let s = unpremult(fx_bilinear_zero(src));
+            if (s.a <= 0.0) {
+                return vec4<f32>(0.0);
+            }
+            let f0 = (src.y + fxp(6u) * fxp(7u)) / fxp(0u);
+            let f = f0 - floor(f0);
+            let wl = clamp((abs(2.0 * f - 1.0) - 1.0 + fxp(1u)) * 5.0, 0.0, 1.0);
+            let frame = u32(i32(floor(fxp(7u) * 24.0)));
+            let fl = 1.0 - fxp(5u) * 0.3 * noise_unit(frame, 0u, 31u, 0u);
+            let factor = (1.0 - fxp(2u) * wl) * (1.0 - fxp(4u) * clamp(r2 * 0.5, 0.0, 1.0)) * fl;
+            return vec4<f32>(dec(clamp(enc(s.rgb) * factor, vec3<f32>(0.0), vec3<f32>(1.0))), s.a);
+        }
+        case 56u: {
+            // Print dots: 0 size, 1 angle, 2 style, 3 colours, 4-6 ink, 7-9 paper.
+            if (a.a <= 0.0) {
+                return a;
+            }
+            let ang = radians(fxp(1u));
+            let cs = cos(ang);
+            let sn = sin(ang);
+            let size = fxp(0u);
+            let u = pos.x * cs + pos.y * sn;
+            let v = -pos.x * sn + pos.y * cs;
+            let uc = (floor(u / size) + 0.5) * size;
+            let vc = (floor(v / size) + 0.5) * size;
+            let cp = vec2<f32>(uc * cs - vc * sn, uc * sn + vc * cs);
+            let cell = textureLoad(tex_a, vec2<i32>(clamp_x(i32(floor(cp.x))), clamp_y(i32(floor(cp.y)))), 0);
+            let l = fx_luma(cell);
+            var cov = 0.0;
+            if (u32(fxp(2u) + 0.5) == 1u) {
+                cov = clamp((1.0 - l) * size / 2.0 - abs(v - vc) + 0.5, 0.0, 1.0);
+            } else {
+                let r = sqrt(max(1.0 - l, 0.0)) * size * 0.70710678118654752440;
+                cov = clamp(r - length(vec2<f32>(u - uc, v - vc)) + 0.5, 0.0, 1.0);
+            }
+            var ink = fx_colour(4u);
+            if (u32(fxp(3u) + 0.5) == 1u) {
+                ink = enc(cell.rgb);
+            }
+            return vec4<f32>(dec(mix(fx_colour(7u), ink, cov)), a.a);
+        }
+        case 57u: {
+            // Particles: tex_t holds the particles drawn by particles.wgsl (premultiplied),
+            // laid over the backdrop.
+            let t = textureLoad(tex_t, p, 0);
+            return unpremult(t + premult(a) * (1.0 - t.a));
+        }
+        default: {}
+    }
+    return a;
+}
+
 @fragment
 fn fs_h(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(pos.xy);
     var acc = vec4<f32>(0.0);
-    if (params.kind == 4u) {
+    if (KIND == 4u) {
         // Pixelate: mean over this pixel's block along the row.
         let size = i32(params.taps);
         let x0 = (p.x / size) * size;
@@ -414,7 +1033,7 @@ fn fs_h(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // Gaussian / unsharp mask / the glowing part for bloom.
     let r = i32(params.taps);
-    if (params.kind == 25u || params.kind == 26u) {
+    if (KIND == 25u || KIND == 26u) {
         // Local contrast / clarity, horizontal pass: (mean brightness, weight sum).
         let centre = textureLoad(tex_a, p, 0);
         let lp = bright(centre);
@@ -437,7 +1056,7 @@ fn fs_h(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         return vec4<f32>(mean, den, 0.0, 0.0);
     }
-    if (params.kind == 8u) {
+    if (KIND == 8u) {
         for (var k = 0; k <= 2 * r; k++) {
             acc += weight(u32(k)) * premult(bloom_knee(textureLoad(tex_a, vec2<i32>(clamp_x(p.x + k - r), p.y), 0)));
         }
@@ -480,7 +1099,7 @@ fn fs_final(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let a = textureLoad(tex_a, p, 0);
     var filtered = a;
 
-    switch (params.kind) {
+    switch (KIND) {
         case 0u: {
             // Gaussian blur, vertical pass.
             let r = i32(params.taps);
@@ -559,27 +1178,7 @@ fn fs_final(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         case 6u: {
             // Median of the window, per premultiplied channel.
-            let r = i32(params.taps);
-            let n = (2 * r + 1) * (2 * r + 1);
-            var win: array<vec4<f32>, 81>;
-            var i = 0;
-            for (var dy = -r; dy <= r; dy++) {
-                for (var dx = -r; dx <= r; dx++) {
-                    win[i] = premult(textureLoad(tex_a, vec2<i32>(clamp_x(p.x + dx), clamp_y(p.y + dy)), 0));
-                    i++;
-                }
-            }
-            // Insertion sort of all four channels at once: each compare-and-swap is a
-            // component-wise min/max, which sorts every channel by itself.
-            for (var a1 = 1; a1 < n; a1++) {
-                for (var j = a1; j > 0; j--) {
-                    let lo = min(win[j - 1], win[j]);
-                    let hi = max(win[j - 1], win[j]);
-                    win[j - 1] = lo;
-                    win[j] = hi;
-                }
-            }
-            let m = win[n / 2];
+            let m = median_pm(p, i32(params.taps));
             if (m.a > 0.0) {
                 filtered = vec4<f32>(min(m.rgb / m.a, vec3<f32>(1.0)), m.a);
             } else {
@@ -635,7 +1234,7 @@ fn fs_final(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 acc += weight(u32(k)) * textureLoad(tex_t, vec2<i32>(xx, clamp_y(yy + k - r)), 0);
             }
             let gain = 1.0 + 4.0 * params.p1.y;
-            if (params.kind == 10u) {
+            if (KIND == 10u) {
                 let ga = min(acc.a * gain, 1.0) * params.p0.w;
                 let under = vec4<f32>(dec(params.p0.rgb) * ga, ga);
                 let over = premult(a);
@@ -728,7 +1327,7 @@ fn fs_final(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let r = i32(params.taps);
             var ox = i32(floor(params.p1.z + 0.5));
             var oy = i32(floor(params.p1.w + 0.5));
-            if (params.kind == 17u) {
+            if (KIND == 17u) {
                 ox = i32(floor(params.p2.z + 0.5));
                 oy = i32(floor(params.p2.w + 0.5));
             }
@@ -746,7 +1345,7 @@ fn fs_final(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 if (pn == 0) { first = acc; } else { second = acc; }
             }
             if (a.a > 0.0) {
-                if (params.kind == 16u) {
+                if (KIND == 16u) {
                     let gain = 1.0 + 4.0 * params.p1.y;
                     let d = clamp(abs(first - second) * gain, 0.0, 1.0) * params.p0.w;
                     filtered = mix_in(a, dec(params.p0.rgb), d);
@@ -792,7 +1391,7 @@ fn fs_final(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                     blurred = num / den;
                 }
                 var gain = params.p0.y;
-                if (params.kind == 26u) {
+                if (KIND == 26u) {
                     gain = gain * 4.0 * lp * (1.0 - lp);
                 }
                 let e = enc(a.rgb) + vec3<f32>(gain * (lp - blurred));
@@ -856,26 +1455,8 @@ fn fs_final(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         case 23u: {
             // Dust and Scratches: the window median where it is far from the pixel (p0.y =
-            // threshold), the pixel itself elsewhere. Same sort as the median above.
-            let r = i32(params.taps);
-            let n = (2 * r + 1) * (2 * r + 1);
-            var win: array<vec4<f32>, 81>;
-            var i = 0;
-            for (var dy = -r; dy <= r; dy++) {
-                for (var dx = -r; dx <= r; dx++) {
-                    win[i] = premult(textureLoad(tex_a, vec2<i32>(clamp_x(p.x + dx), clamp_y(p.y + dy)), 0));
-                    i++;
-                }
-            }
-            for (var a1 = 1; a1 < n; a1++) {
-                for (var j = a1; j > 0; j--) {
-                    let lo = min(win[j - 1], win[j]);
-                    let hi = max(win[j - 1], win[j]);
-                    win[j - 1] = lo;
-                    win[j] = hi;
-                }
-            }
-            let m = win[n / 2];
+            // threshold), the pixel itself elsewhere. Same median as above.
+            let m = median_pm(p, i32(params.taps));
             let own = premult(a);
             let d = abs(own - m);
             if (max(max(d.x, d.y), max(d.z, d.w)) > params.p0.y) {
@@ -949,6 +1530,43 @@ fn fs_final(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 }
                 filtered = flare_over(a, light);
             }
+        }
+        case 30u: {
+            // Sticker outline (nvp-raster::sticker): tex_t holds the coverage of the rings made
+            // by sticker.wgsl (r: inner ring, g: both); p0 = colour and opacity of the inner
+            // ring, p1.yzw = colour of the outer ring, p2.x = its opacity. Laid BEHIND the
+            // picture, the outer ring beneath the inner one.
+            let cov = textureLoad(tex_t, p, 0);
+            let a1 = cov.r * params.p0.w;
+            let a2 = cov.g * params.p2.x;
+            let ring1 = vec4<f32>(dec(params.p0.rgb) * a1, a1);
+            let ring2 = vec4<f32>(dec(params.p1.yzw) * a2, a2);
+            let under = ring1 + ring2 * (1.0 - a1);
+            filtered = unpremult(premult(a) + under * (1.0 - a.a));
+        }
+        case 31u: {
+            // Luma to alpha (nvp-raster filter.rs): alpha times the displayed brightness.
+            let d = enc(a.rgb);
+            filtered = vec4<f32>(a.rgb, a.a * (0.2126 * d.r + 0.7152 * d.g + 0.0722 * d.b));
+        }
+        case 58u: {
+            // Colour transform (nvp-raster filter.rs, nvp_core::scene): the matrix between two
+            // linear working spaces, from the kernel buffer row by row. In an sRGB-blended
+            // document the working values are decoded first and encoded (clamped) after.
+            var c = a.rgb;
+            if (params.encoded == 1u) {
+                let v = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+                c = select(pow((v + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), v / 12.92, v <= vec3<f32>(0.04045));
+            }
+            c = vec3<f32>(
+                weight(0u) * c.r + weight(1u) * c.g + weight(2u) * c.b,
+                weight(3u) * c.r + weight(4u) * c.g + weight(5u) * c.b,
+                weight(6u) * c.r + weight(7u) * c.g + weight(8u) * c.b);
+            if (params.encoded == 1u) {
+                let v = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+                c = select(1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), v * 12.92, v <= vec3<f32>(0.0031308));
+            }
+            filtered = vec4<f32>(c, a.a);
         }
         case 100u: {
             // Fill layer, solid: p0 = colour and alpha.
@@ -1056,6 +1674,10 @@ fn fs_final(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let top = p00 + (p10 - p00) * a;
             let bottom = p01 + (p11 - p01) * a;
             filtered = unpremult(top + (bottom - top) * b);
+        }
+        case 32u, 33u, 34u, 35u, 36u, 37u, 38u, 39u, 40u, 41u, 42u, 43u, 44u, 45u, 46u, 47u, 48u, 49u, 50u, 51u, 52u, 53u, 54u, 55u, 56u, 57u: {
+            // The effects library.
+            filtered = fx_effect(pos.xy, a);
         }
         default: {}
     }

@@ -515,6 +515,8 @@ pub struct TextData {
     pub hyphen: crate::typeset::HyphenOpts,
     /// The text runs along this path (see `textpath`).
     pub path: Option<crate::textpath::TextPathSpec>,
+    /// Per-letter animators (range selectors), applied in order (see `textanim.rs`).
+    pub animators: Vec<crate::textanim::TextAnimator>,
 }
 
 /// Longest text accepted, in characters.
@@ -545,6 +547,7 @@ impl Default for TextData {
             lang: crate::typeset::Lang::EnUs,
             hyphen: crate::typeset::HyphenOpts::default(),
             path: None,
+            animators: Vec::new(),
         }
     }
 }
@@ -566,7 +569,14 @@ impl TextData {
         let shadow = self
             .shadow
             .map_or(0.0, |s| s.dx.abs().max(s.dy.abs()) + s.blur * 2.0);
-        (outline + shadow + 2.0).ceil() as u32
+        let own = (outline + shadow + 2.0).ceil() as u32;
+        if self.animators.is_empty() {
+            own
+        } else {
+            // Room for letters the animators move, scale or blur (fixed, so the picture does
+            // not move when their settings are animated).
+            own.max(crate::textanim::ANIMATOR_PADDING)
+        }
     }
 
     /// Brings every value into range, so a file or a slider can never produce text the renderer
@@ -584,6 +594,10 @@ impl TextData {
             self.spans.clear();
         }
         clean_features(&mut self.features);
+        self.animators.truncate(crate::textanim::MAX_ANIMATORS);
+        for a in &mut self.animators {
+            *a = a.cleaned();
+        }
         self.hyphen = self.hyphen.tamed();
         if self.path.as_mut().is_some_and(|p| !p.sanitize()) {
             self.path = None;

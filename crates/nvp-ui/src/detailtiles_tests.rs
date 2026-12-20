@@ -24,6 +24,7 @@ fn shape(points: &[(f32, f32)], colour: [u8; 4]) -> VectorData {
         global_fill: None,
         global_stroke: None,
         overprint: false,
+        repeater: None,
     }
 }
 

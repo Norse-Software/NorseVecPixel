@@ -185,6 +185,8 @@ pub fn draw(painter: &egui::Painter, app: &Ui, xf: Xf) {
         painter.add(egui::Shape::line(pts, Stroke::new(1.2, Color32::WHITE)));
     };
     match &w.kind {
+        // Puppet meshes are drawn by the Pin tool.
+        WarpKind::Triangles { .. } => {}
         WarpKind::Perspective { corners } => {
             let mut pts: Vec<Pos2> = corners.iter().map(|c| to_screen(*c)).collect();
             pts.push(pts[0]);

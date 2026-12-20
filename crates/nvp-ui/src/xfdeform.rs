@@ -551,9 +551,16 @@ impl Ui {
                             .into(),
                     );
                 }
+                if w.is_triangles() {
+                    return Err(
+                        "This layer has puppet pins: apply or remove them first, then distort it"
+                            .into(),
+                    );
+                }
                 let kind_ok = match &w.kind {
                     WarpKind::Perspective { .. } => mode.is_quad() || mode == XfMode::Warp,
                     WarpKind::Mesh { .. } => mode == XfMode::Warp,
+                    WarpKind::Triangles { .. } => false,
                 };
                 if !kind_ok {
                     return Err(
@@ -584,6 +591,7 @@ impl Ui {
                         });
                         fx.warp.preset = WarpPreset::Custom;
                     }
+                    WarpKind::Triangles { .. } => {}
                 }
             } else {
                 fx.corners = xfbox::corners(fx.rect, fx.matrix());

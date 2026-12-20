@@ -13,12 +13,27 @@ nvp-color.workspace = true
 nvp-raster.workspace = true
 # Laying text layers out for SVG `<text>` export (sibling crate; nvp-pdf does the same).
 nvp-text.workspace = true
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "hdr", "exr", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "hdr", "exr", "bmp", "gif", "avif"] }
+# JPEG XL reading (pure Rust, MIT OR Apache-2.0).
+jxl-oxide = { version = "0.12", default-features = false }
+# JPEG XL writing, lossless (pure Rust, MIT OR Apache-2.0 OR Zlib).
+zune-jpegxl = { version = "0.5", default-features = false, features = ["std"] }
+zune-core = "0.5"
 # Floating-point TIFF files (the `image` crate only handles 8 and 16 bits). The same version the
 # `image` crate already uses, so nothing new is built.
 tiff = "0.11"
 # Indexed-colour PNG files (PLTE + tRNS). The same version the `image` crate already uses.
 png = "0.18"
+# Animated GIF frames for the streaming writer (the version the `image` crate uses).
+gif = "0.14"
+# Lossless WebP frames for animated WebP (the version the `image` crate uses).
+image-webp = "0.2"
+# Audio decoders for timeline sound (pure Rust, permissive): Ogg Vorbis (MIT OR Apache-2.0),
+# FLAC (Apache-2.0), MP3 (MIT OR Apache-2.0, a port of a public-domain decoder). WAV is read by
+# our own code (`audio.rs`).
+lewton = { version = "0.10", default-features = false, features = ["ogg"] }
+claxon = "0.4"
+nanomp3 = "0.2"
 zip = { version = "8.6.0", default-features = false }
 ciborium = "0.2.2"
 lz4_flex = "0.14.0"
@@ -33,6 +48,14 @@ svgtypes = "0.15"
 # XML parser for OpenRaster stack.xml and KRA maindoc.xml (MIT/Apache-2.0; already in the tree
 # through usvg, so nothing new is built). DTDs are refused and the node count is capped.
 roxmltree = "0.21"
+# PDF reading (pure Rust, MIT OR Apache-2.0): parses the file and interprets each page's content
+# into paths, glyphs and images handed to our own collector (`pdf_import`). Default features keep
+# the substitute outlines for the 14 standard PDF fonts (BSD-3-Clause, see the notices) and the
+# predefined CMaps, so text in fonts a file does not embed still has letter outlines.
+hayro-interpret = "0.10"
+# The key the PDF reader gives a font program, to know which missing font a substitute stands
+# for (the version the reader uses; nothing new is built).
+siphasher = "1"
 
 [lints]
 workspace = true

@@ -29,13 +29,36 @@ pub(crate) struct Confirm {
     pub(crate) preview: Option<(egui::ColorImage, Option<egui::TextureHandle>)>,
     /// What the picture is, in words ("the layer \"Photo\"") for the confirmation window.
     pub(crate) subject: String,
+    /// How many requests Send makes (1 to `MAX_VARIATIONS`; only new pictures can be several).
+    pub(crate) count: u32,
 }
+
+/// The most variations one confirmation can send.
+pub(crate) const MAX_VARIATIONS: u32 = 4;
 
 /// A search for installed models: the service it is for, and where the answer will come.
 type ModelsJob = (String, Receiver<Result<Vec<String>, AiError>>);
 
-/// A request on its way: where the answer will come, and what it is for.
-type Job = (Receiver<Result<Answer, AiError>>, JobKind);
+/// One request of a job.
+struct Run {
+    rx: Receiver<Result<Answer, AiError>>,
+    result: Option<Result<Answer, AiError>>,
+}
+
+/// Requests on their way (one, or the variations of one confirmation): what the answers are
+/// for and what the progress card shows. Dropping the job (Cancel) drops the receivers, so
+/// nothing that arrives later is applied.
+pub(crate) struct Job {
+    runs: Vec<Run>,
+    kind: JobKind,
+    started: std::time::Instant,
+    service: String,
+    host: String,
+    model: String,
+    action: String,
+    prompt: String,
+    provider_id: String,
+}
 
 /// What the answer is for.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,7 +108,23 @@ pub struct State {
     picked: Option<String>,
     /// Pixels to draw on beyond a layer's edges: left, right, top, bottom.
     pub(crate) extend: [u32; 4],
+    /// How many variations Generate asks for (0 is read as 1).
+    pub(crate) variations: u32,
+    /// The history and the prompt library (files in the config folder).
+    pub(crate) store: crate::aistore::Store,
+    /// Results of this session that "Place again" can use: (history id, picture).
+    kept: Vec<(u64, Arc<nvp_io::Rgba8Image>)>,
+    /// Thumbnail textures of the history rows.
+    thumbs: std::collections::HashMap<u64, egui::TextureHandle>,
+    /// The saved prompt chosen in the list, the name typed for a new one or a rename.
+    prompt_pick: Option<String>,
+    prompt_name: String,
 }
+
+/// The most pixels the results kept for "Place again" may have together.
+const KEEP_PIXELS: u64 = 48_000_000;
+/// The most results kept for "Place again".
+const KEEP_COUNT: usize = 12;
 
 impl State {
     /// For agents: what the AI part is doing (idle, confirming, working) and the last words
@@ -99,6 +138,58 @@ impl State {
             "idle"
         };
         (state, self.described.as_deref())
+    }
+
+    /// The number of variations asked for, 1 to `MAX_VARIATIONS`.
+    pub(crate) fn variation_count(&self) -> u32 {
+        self.variations.clamp(1, MAX_VARIATIONS)
+    }
+
+    /// A running request that never answers, so the progress card can be looked at (tests).
+    #[cfg(test)]
+    pub(crate) fn show_progress_for_test(&mut self) {
+        let (_, rx) = channel();
+        self.job = Some(Job {
+            runs: vec![Run { rx, result: None }],
+            kind: JobKind::Picture,
+            started: std::time::Instant::now(),
+            service: "Service".into(),
+            host: "api.example.com".into(),
+            model: "model".into(),
+            action: "Picture".into(),
+            prompt: "a fox".into(),
+            provider_id: "openai".into(),
+        });
+    }
+
+    pub(crate) fn is_kept(&self, id: u64) -> bool {
+        self.kept.iter().any(|(k, _)| *k == id)
+    }
+
+    pub(crate) fn delete_history_entry(&mut self, id: u64) -> bool {
+        self.kept.retain(|(k, _)| *k != id);
+        self.thumbs.remove(&id);
+        self.store.delete_entry(id)
+    }
+
+    pub(crate) fn clear_history(&mut self) {
+        self.kept.clear();
+        self.thumbs.clear();
+        self.store.clear_history();
+    }
+
+    /// Remembers a result picture for "Place again" (the oldest go when too many or too big).
+    fn keep(&mut self, id: u64, img: nvp_io::Rgba8Image) {
+        self.kept.push((id, Arc::new(img)));
+        let px = |l: &[(u64, Arc<nvp_io::Rgba8Image>)]| {
+            l.iter()
+                .map(|(_, i)| u64::from(i.width) * u64::from(i.height))
+                .sum::<u64>()
+        };
+        while self.kept.len() > KEEP_COUNT || (self.kept.len() > 1 && px(&self.kept) > KEEP_PIXELS)
+        {
+            self.kept.remove(0);
+        }
     }
 
     /// Shows the confirmation window for a prepared request (the person decides).
@@ -207,12 +298,12 @@ impl Ui {
         Some(c)
     }
 
-    /// Runs the confirmed request in the background.
+    /// Runs the confirmed request in the background (`c.count` requests for variations).
     pub(crate) fn ai_send(&mut self, c: Confirm) {
-        let Some(p) = provider(&c.provider_id) else {
+        if provider(&c.provider_id).is_none() {
             self.message = Some("That service is not known".into());
             return;
-        };
+        }
         let key = match self.ai_services.keys.get(&c.provider_id) {
             Ok(k) => k,
             Err(e) => {
@@ -220,59 +311,233 @@ impl Ui {
                 return;
             }
         };
-        let net = Arc::clone(&self.ai_services.net);
-        let kind = c.kind.clone();
-        let (tx, rx) = channel();
-        let spawned = std::thread::Builder::new()
-            .name("ai".into())
-            .spawn(move || {
-                let result = nvp_ai::run_any(&*p, &c.config, key.as_deref(), &c.request, &*net);
-                let _ = tx.send(result);
-            });
-        match spawned {
-            Ok(_) => {
-                self.ai.job = Some((rx, kind));
-                self.message = Some("Waiting for the picture...".into());
-            }
-            Err(e) => self.message = Some(format!("Could not start: {e}")),
-        }
-    }
-
-    /// Takes in the answer when it has come: the picture becomes a new layer.
-    pub(crate) fn ai_poll(&mut self) -> bool {
-        let Some((rx, _)) = &self.ai.job else {
-            return false;
+        let count = if c.kind == JobKind::Picture {
+            c.count.clamp(1, MAX_VARIATIONS)
+        } else {
+            1
         };
-        let Ok(result) = rx.try_recv() else {
-            return true;
-        };
-        let kind = self.ai.job.take().map(|(_, k)| k);
-        match result {
-            Ok(Answer::Text(text)) => {
-                self.ai.described = Some(text);
-                self.message = Some("The description is ready".into());
-            }
-            Ok(Answer::Image(bytes)) => {
-                match nvp_io::decode_image_bytes(&bytes, MAX_RESULT_PIXELS) {
-                    Ok(img) => match kind {
-                        Some(JobKind::RemoveBackground(cut)) => self.apply_cutout(&cut, &img),
-                        Some(JobKind::Edit(place)) => self.apply_edit_result(&place, &img),
-                        _ => {
-                            let (img, _) = img.fit_within(self.gpu_max_side);
-                            if self.has_document {
-                                self.place_image("AI image".into(), img);
-                            } else {
-                                self.open_image(img);
-                            }
-                            self.message = Some("The AI picture is a new layer".into());
-                        }
-                    },
-                    Err(e) => self.message = Some(format!("The picture could not be read: {e}")),
+        let mut runs = Vec::new();
+        for n in 0..count {
+            let Some(p) = provider(&c.provider_id) else {
+                break;
+            };
+            let net = Arc::clone(&self.ai_services.net);
+            let (config, request, key) = (c.config.clone(), c.request.clone(), key.clone());
+            let (tx, rx) = channel();
+            let spawned = std::thread::Builder::new()
+                .name(format!("ai-{n}"))
+                .spawn(move || {
+                    let result = nvp_ai::run_any(&*p, &config, key.as_deref(), &request, &*net);
+                    let _ = tx.send(result);
+                });
+            match spawned {
+                Ok(_) => runs.push(Run { rx, result: None }),
+                Err(e) => {
+                    self.message = Some(format!("Could not start: {e}"));
+                    break;
                 }
             }
-            Err(e) => self.message = Some(format!("AI image failed: {e}")),
+        }
+        if runs.is_empty() {
+            return;
+        }
+        let service = provider(&c.provider_id)
+            .map_or_else(|| c.provider_id.clone(), |p| p.info().name.to_string());
+        let model = match &c.request {
+            AiRequest::DescribeImage { .. } => c.config.vision_model.clone(),
+            _ => c.config.model.clone(),
+        };
+        self.ai.job = Some(Job {
+            runs,
+            action: action_label(&c.kind, &c.request),
+            prompt: request_text(&c.request),
+            kind: c.kind,
+            started: std::time::Instant::now(),
+            service,
+            host: c.host,
+            model,
+            provider_id: c.provider_id,
+        });
+        self.message = Some("Waiting for the picture...".into());
+    }
+
+    /// Stops waiting for the running request(s): nothing that arrives later is applied. The
+    /// service may still finish (and bill) what it was already given; the message says so.
+    pub(crate) fn ai_cancel(&mut self) {
+        let Some(job) = self.ai.job.take() else {
+            return;
+        };
+        for _ in 0..job.runs.len() {
+            self.ai_note(&job, crate::aistore::Status::Cancelled, None);
+        }
+        self.message = Some(
+            "Stopped waiting. A request that was already sent may still finish at the service."
+                .into(),
+        );
+    }
+
+    /// Writes one history entry for a request of `job`; returns its id.
+    fn ai_note(
+        &mut self,
+        job: &Job,
+        status: crate::aistore::Status,
+        thumb: Option<crate::aistore::Thumb>,
+    ) -> u64 {
+        self.ai.store.add_entry(crate::aistore::Entry {
+            id: 0,
+            provider: job.provider_id.clone(),
+            model: job.model.clone(),
+            action: job.action.clone(),
+            prompt: job.prompt.clone(),
+            time: crate::aistore::now(),
+            status,
+            thumb,
+        })
+    }
+
+    /// Puts a kept result of the history in the document again, as a new layer.
+    pub(crate) fn ai_place_again(&mut self, entry: u64) -> Result<(), String> {
+        let Some((_, img)) = self.ai.kept.iter().find(|(id, _)| *id == entry) else {
+            return Err(
+                "That picture is not kept any more (only this session's results are)".into(),
+            );
+        };
+        let (img, _) = crate::aistore::copy_image(img).fit_within(self.gpu_max_side);
+        if self.has_document {
+            self.place_image("AI image".into(), img);
+        } else {
+            self.open_image(img);
+        }
+        Ok(())
+    }
+
+    /// Takes in the answers when all have come: pictures become new layers (the variations of
+    /// one confirmation in ONE undo step), words open in the description window. Returns true
+    /// while still waiting.
+    pub(crate) fn ai_poll(&mut self) -> bool {
+        let Some(job) = self.ai.job.as_mut() else {
+            return false;
+        };
+        for run in &mut job.runs {
+            if run.result.is_none() {
+                match run.rx.try_recv() {
+                    Ok(r) => run.result = Some(r),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        run.result = Some(Err(AiError::Network(
+                            "the request stopped without an answer".into(),
+                        )));
+                    }
+                }
+            }
+        }
+        if job.runs.iter().any(|r| r.result.is_none()) {
+            return true;
+        }
+        if let Some(job) = self.ai.job.take() {
+            self.ai_finish(job);
         }
         false
+    }
+
+    fn ai_finish(&mut self, mut job: Job) {
+        use crate::aistore::{Status, Thumb};
+        let total = job.runs.len();
+        let before = self.history.len();
+        let (mut placed, mut failed) = (0usize, 0usize);
+        let mut last_error = String::new();
+        let results: Vec<_> = job
+            .runs
+            .iter_mut()
+            .filter_map(|r| r.result.take())
+            .collect();
+        for (n, result) in results.into_iter().enumerate() {
+            match result {
+                Ok(Answer::Text(text)) => {
+                    self.ai.described = Some(text);
+                    self.message = Some("The description is ready".into());
+                    self.ai_note(&job, Status::Done, None);
+                    placed += 1;
+                }
+                Ok(Answer::Image(bytes)) => {
+                    match nvp_io::decode_image_bytes(&bytes, MAX_RESULT_PIXELS) {
+                        Ok(img) => {
+                            let thumb = Thumb::of(&img);
+                            match &job.kind {
+                                JobKind::RemoveBackground(cut) => self.apply_cutout(cut, &img),
+                                JobKind::Edit(place) => self.apply_edit_result(place, &img),
+                                _ => {
+                                    let (shown, _) = crate::aistore::copy_image(&img)
+                                        .fit_within(self.gpu_max_side);
+                                    let name = if total > 1 {
+                                        format!("AI image {}", n + 1)
+                                    } else {
+                                        "AI image".to_string()
+                                    };
+                                    if self.has_document {
+                                        self.place_image(name, shown);
+                                    } else {
+                                        self.open_image(shown);
+                                    }
+                                }
+                            }
+                            let id = self.ai_note(&job, Status::Done, thumb);
+                            if matches!(job.kind, JobKind::Picture | JobKind::Edit(_)) {
+                                self.ai.keep(id, img);
+                            }
+                            placed += 1;
+                        }
+                        Err(e) => {
+                            failed += 1;
+                            last_error = format!("The picture could not be read: {e}");
+                            self.ai_note(&job, Status::Failed(last_error.clone()), None);
+                        }
+                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    last_error = format!("AI image failed: {e}");
+                    self.ai_note(&job, Status::Failed(e.to_string()), None);
+                }
+            }
+        }
+        if matches!(job.kind, JobKind::Picture) && total > 1 {
+            self.fold_steps(before, "AI pictures");
+        }
+        if failed > 0 {
+            self.message = Some(if placed == 0 {
+                last_error
+            } else {
+                format!("{placed} of {total} AI results arrived; {failed} failed ({last_error})")
+            });
+        } else if matches!(job.kind, JobKind::Picture) {
+            self.message = Some(if total > 1 {
+                format!("{total} AI pictures are new layers (one undo step)")
+            } else {
+                "The AI picture is a new layer".into()
+            });
+        }
+    }
+}
+
+/// The kind of request in the history's words.
+fn action_label(kind: &JobKind, request: &AiRequest) -> String {
+    match (kind, request) {
+        (JobKind::Picture, _) => "Picture".into(),
+        (JobKind::RemoveBackground(_), _) => "Remove background".into(),
+        (JobKind::Describe { .. }, _) => "Describe".into(),
+        (JobKind::Edit(_), AiRequest::Edit(e)) => e.kind.action().label().into(),
+        (JobKind::Edit(_), _) => "Edit".into(),
+    }
+}
+
+/// The text a request carries (the prompt, the instruction or the question).
+fn request_text(request: &AiRequest) -> String {
+    match request {
+        AiRequest::TextToImage { prompt, .. } => prompt.clone(),
+        AiRequest::DescribeImage { question, .. } => question.clone(),
+        AiRequest::Edit(e) => e.prompt.clone(),
+        _ => String::new(),
     }
 }
 
@@ -410,6 +675,7 @@ impl Ui {
             }),
             preview: Some((preview, None)),
             subject: String::new(),
+            count: 1,
         })
     }
 
@@ -451,6 +717,7 @@ impl Ui {
             kind: JobKind::Describe { what },
             preview: Some((preview, None)),
             subject: String::new(),
+            count: 1,
         })
     }
 
@@ -549,6 +816,7 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
         ctx.request_repaint_after(std::time::Duration::from_millis(150));
     }
     confirm_window(ctx, app);
+    progress_window(ctx, app);
     description_window(ctx, app);
     if !app.ai.open {
         return;
@@ -754,6 +1022,7 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
                     egui::TextEdit::multiline(&mut app.ai.prompt)
                         .desired_rows(4)
                         .desired_width(f32::INFINITY)
+                        .char_limit(crate::aistore::MAX_PROMPT_CHARS)
                         .hint_text("what should the picture show?"),
                 ).named("Picture prompt");
             }
@@ -766,12 +1035,29 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
                         egui::Button::new("Generate..."),
                     )
                     .clicked();
+                ui.label("Variations");
+                let mut n = app.ai.variation_count();
+                if ui
+                    .add_field(egui::DragValue::new(&mut n).range(1..=MAX_VARIATIONS))
+                    .named("Variations")
+                    .on_hover_text(
+                        "How many pictures one Send asks for. Each one is a separate request \
+                         that the service may bill separately.",
+                    )
+                    .changed()
+                {
+                    app.ai.variations = n;
+                }
                 if busy {
                     ui.spinner();
                     ui.label("Waiting for the picture...");
                 }
             });
             }
+            if supports_pictures {
+                prompt_library(ui, app);
+            }
+            history_section(ui, app);
             if provider(&id).is_some_and(|p| p.info().actions.contains(&Action::RemoveBackground)) {
                 ui.separator();
                 let ok = app.can_cutout() && !busy;
@@ -896,6 +1182,7 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
                 kind: JobKind::Picture,
                 preview: None,
                 subject: String::new(),
+                count: app.ai.variation_count(),
             });
         }
     }
@@ -1020,6 +1307,7 @@ fn confirm_window(ctx: &egui::Context, app: &mut Ui) {
             ) {
                 ui.label(line);
             }
+            ui.label(requests_line(c.count));
             if let AiRequest::DescribeImage { png, question } = &c.request {
                 ui.label(format!(
                     "This picture of {} will be sent ({} KB):",
@@ -1127,6 +1415,298 @@ fn confirm_window(ctx: &egui::Context, app: &mut Ui) {
         }
     } else if cancel {
         app.ai.confirm = None;
+    }
+}
+
+/// The card shown while a request runs: what it is, for whom, how long, and Cancel.
+pub fn progress_window(ctx: &egui::Context, app: &mut Ui) {
+    let Some(job) = &app.ai.job else {
+        return;
+    };
+    let elapsed = job.started.elapsed().as_secs();
+    let answered = job.runs.iter().filter(|r| r.result.is_some()).count();
+    let total = job.runs.len();
+    let lines = [
+        format!("To: {} ({})", job.service, job.host),
+        format!("Model: {}", job.model),
+        format!("What: {}", job.action),
+        format!(
+            "Waiting: {}:{:02}{}",
+            elapsed / 60,
+            elapsed % 60,
+            if total > 1 {
+                format!(", {answered} of {total} answers in")
+            } else {
+                String::new()
+            }
+        ),
+    ];
+    let sent = job.prompt.trim().chars().take(160).collect::<String>();
+    let mut cancel = false;
+    crate::dialogshell::window_beside(ctx, "Waiting for an AI service", "ai_progress")
+        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -48.0])
+        .show(ctx, |ui| {
+            ui.set_width(380.0);
+            if crate::dialogshell::title_row(ui, "Waiting for an AI service", None, false) {
+                cancel = true;
+            }
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("The request is on its way.");
+            });
+            for l in &lines {
+                ui.label(l);
+            }
+            if !sent.is_empty() {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(format!("Text: {sent}")).weak()).wrap(),
+                );
+            }
+            let (_, stop) = crate::dialogshell::footer(
+                ui,
+                |_| (),
+                |ui| {
+                    ui.add(crate::dialogshell::secondary_button("Cancel"))
+                        .on_hover_text(
+                            "Stops waiting. Nothing that arrives later is used; the service may \
+                             still finish and bill a request it already has.",
+                        )
+                        .clicked()
+                },
+            );
+            cancel |= stop;
+        });
+    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    if cancel {
+        app.ai_cancel();
+    }
+}
+
+/// How long ago, in words.
+fn ago(then: u64, now: u64) -> String {
+    let d = now.saturating_sub(then);
+    match d {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", d / 60),
+        3600..=86_399 => format!("{} h ago", d / 3600),
+        _ => format!("{} days ago", d / 86_400),
+    }
+}
+
+/// The saved prompts: pick one, put it in the box, rename, delete; save the box under a name.
+fn prompt_library(ui: &mut egui::Ui, app: &mut Ui) {
+    let saved = app.ai.store.prompts();
+    egui::CollapsingHeader::new(format!("Prompt library ({})", saved.len()))
+        .id_salt("ai_prompt_library")
+        .show(ui, |ui| {
+            let picked = app
+                .ai
+                .prompt_pick
+                .clone()
+                .filter(|n| saved.iter().any(|p| p.name.eq_ignore_ascii_case(n)));
+            egui::ComboBox::from_id_salt("ai_prompt_pick")
+                .selected_text(picked.clone().unwrap_or_else(|| "Saved prompts".into()))
+                .width(280.0)
+                .show_ui(ui, |ui| {
+                    for p in &saved {
+                        if ui
+                            .selectable_label(picked.as_deref() == Some(p.name.as_str()), &p.name)
+                            .clicked()
+                        {
+                            app.ai.prompt_pick = Some(p.name.clone());
+                            app.ai.prompt_name = p.name.clone();
+                        }
+                    }
+                })
+                .response
+                .named("Saved prompts");
+            if let Some(name) = picked {
+                if let Some(p) = saved.iter().find(|p| p.name.eq_ignore_ascii_case(&name)) {
+                    ui.add(egui::Label::new(egui::RichText::new(p.text.clone()).weak()).truncate());
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Insert in the prompt").clicked() {
+                        app.ai_insert_prompt(&name);
+                    }
+                    if ui.button("Delete prompt").clicked() {
+                        app.ai.store.delete_prompt(&name);
+                        app.ai.prompt_pick = None;
+                        app.message = Some(format!("Deleted the prompt \"{name}\""));
+                    }
+                });
+                if ui
+                    .button("Rename to the name below")
+                    .on_hover_text("Uses the name typed in the field below")
+                    .clicked()
+                {
+                    let to = app.ai.prompt_name.clone();
+                    match app.ai.store.rename_prompt(&name, &to) {
+                        Ok(()) => app.ai.prompt_pick = Some(to.trim().to_string()),
+                        Err(e) => app.message = Some(e),
+                    }
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.add_field(
+                    egui::TextEdit::singleline(&mut app.ai.prompt_name)
+                        .char_limit(crate::aistore::MAX_NAME_CHARS)
+                        .desired_width(200.0)
+                        .hint_text("name"),
+                )
+                .named("Prompt name");
+                if ui
+                    .button("Save the prompt above")
+                    .on_hover_text("Saves the text in the prompt box under this name")
+                    .clicked()
+                {
+                    let (name, text) = (app.ai.prompt_name.clone(), app.ai.prompt.clone());
+                    match app.ai.store.save_prompt(&name, &text) {
+                        Ok(()) => {
+                            app.ai.prompt_pick = Some(name.trim().to_string());
+                            app.message = Some("Prompt saved".into());
+                        }
+                        Err(e) => app.message = Some(e),
+                    }
+                }
+            });
+        });
+}
+
+/// The requests of earlier runs: reuse the text, place a kept result again, delete.
+fn history_section(ui: &mut egui::Ui, app: &mut Ui) {
+    let list = app.ai.store.history();
+    egui::CollapsingHeader::new(format!("History ({})", list.len()))
+        .id_salt("ai_history")
+        .show(ui, |ui| {
+            if list.is_empty() {
+                ui.weak("Nothing yet. Every request you send is listed here.");
+                return;
+            }
+            let (mut reuse, mut again, mut delete, mut clear) = (None, None, None, false);
+            let now = crate::aistore::now();
+            if app.ai.thumbs.len() > 200 {
+                app.ai.thumbs.clear();
+            }
+            for e in &list {
+                ui.horizontal(|ui| {
+                    if let Some(t) = &e.thumb {
+                        let tex = app.ai.thumbs.entry(e.id).or_insert_with(|| {
+                            ui.ctx().load_texture(
+                                format!("ai-history-{}", e.id),
+                                egui::ColorImage::from_rgba_unmultiplied(
+                                    [t.width as usize, t.height as usize],
+                                    &t.rgba,
+                                ),
+                                egui::TextureOptions::LINEAR,
+                            )
+                        });
+                        ui.add(egui::Image::new(&*tex).max_size(egui::vec2(48.0, 48.0)));
+                    }
+                    ui.vertical(|ui| {
+                        let service =
+                            provider(&e.provider).map_or(e.provider.as_str(), |p| p.info().name);
+                        let status = match &e.status {
+                            crate::aistore::Status::Failed(m) => format!("failed: {m}"),
+                            s => s.word().to_string(),
+                        };
+                        ui.add(
+                            egui::Label::new(format!(
+                                "{} - {service} ({}) - {status} - {}",
+                                e.action,
+                                e.model,
+                                ago(e.time, now)
+                            ))
+                            .truncate(),
+                        );
+                        if !e.prompt.is_empty() {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(e.prompt.clone()).weak())
+                                    .truncate(),
+                            );
+                        }
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    !e.prompt.is_empty(),
+                                    egui::Button::new("Reuse prompt"),
+                                )
+                                .clicked()
+                            {
+                                reuse = Some(e.prompt.clone());
+                            }
+                            let kept = app.ai.kept.iter().any(|(id, _)| *id == e.id);
+                            let r = ui.add_enabled(
+                                kept && app.has_document,
+                                egui::Button::new("Place again"),
+                            );
+                            if !kept {
+                                r.clone().on_disabled_hover_text(
+                                    "Only results from this session are kept in memory",
+                                );
+                            }
+                            if r.clicked() {
+                                again = Some(e.id);
+                            }
+                            if ui.button("Delete").clicked() {
+                                delete = Some(e.id);
+                            }
+                        });
+                    });
+                });
+                ui.separator();
+            }
+            if ui.button("Clear history").clicked() {
+                clear = true;
+            }
+            if let Some(t) = reuse {
+                app.ai.prompt = t.chars().take(crate::aistore::MAX_PROMPT_CHARS).collect();
+            }
+            if let Some(id) = again
+                && let Err(e) = app.ai_place_again(id)
+            {
+                app.message = Some(e);
+            }
+            if let Some(id) = delete {
+                app.ai.store.delete_entry(id);
+                app.ai.kept.retain(|(k, _)| *k != id);
+                app.ai.thumbs.remove(&id);
+            }
+            if clear {
+                app.ai.store.clear_history();
+                app.ai.kept.clear();
+                app.ai.thumbs.clear();
+            }
+        });
+}
+
+impl Ui {
+    /// Puts a saved prompt in the prompt box (after the text there, on a new line).
+    pub(crate) fn ai_insert_prompt(&mut self, name: &str) -> bool {
+        let Some(p) = self.ai.store.prompt(name) else {
+            return false;
+        };
+        let mut text = self.ai.prompt.trim_end().to_string();
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&p.text);
+        self.ai.prompt = text
+            .chars()
+            .take(crate::aistore::MAX_PROMPT_CHARS)
+            .collect();
+        true
+    }
+}
+
+/// How many requests Send makes, with a reminder that each one may cost money.
+fn requests_line(count: u32) -> String {
+    if count > 1 {
+        format!(
+            "Requests: {count}. Each makes its own picture and the service may bill each one \
+             separately (about {count} times the price of one)."
+        )
+    } else {
+        "Requests: 1. The service may bill it to your account.".into()
     }
 }
 
@@ -1431,6 +2011,7 @@ mod tests {
             kind: JobKind::Picture,
             preview: None,
             subject: String::new(),
+            count: 1,
         };
         ui.ai_send(confirm);
         wait(&mut ui);
@@ -1488,6 +2069,7 @@ mod tests {
             kind: JobKind::Picture,
             preview: None,
             subject: String::new(),
+            count: 1,
         };
         ui.ai_send(c);
         for _ in 0..200 {
@@ -1498,5 +2080,192 @@ mod tests {
         }
         let m = ui.message.clone().unwrap_or_default();
         assert!(m.contains("cannot reach the network"), "{m}");
+    }
+
+    /// Answers every picture request with the same small picture, after the gate opens.
+    struct Painter {
+        gate: Arc<std::sync::atomic::AtomicBool>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        fail_after: Option<usize>,
+    }
+
+    impl Transport for Painter {
+        fn send(&self, r: &nvp_ai::HttpRequest) -> Result<nvp_ai::HttpResponse, AiError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let n = self.calls.fetch_add(1, SeqCst);
+            while !self.gate.load(SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(r.url.ends_with("/images/generations"), "{}", r.url);
+            if self.fail_after.is_some_and(|f| n >= f) {
+                return Err(AiError::Network("no route".into()));
+            }
+            let png = nvp_io::encode_png(&nvp_io::Rgba8Image {
+                width: 300,
+                height: 200,
+                data: vec![180; 300 * 200 * 4],
+                source_profile: None,
+            })
+            .unwrap();
+            let body = serde_json::json!({"data": [{"b64_json": nvp_core::base64::encode(&png)}]});
+            Ok(nvp_ai::HttpResponse {
+                status: 200,
+                body: body.to_string().into_bytes(),
+            })
+        }
+    }
+
+    fn painter_ui(
+        open: bool,
+        fail_after: Option<usize>,
+    ) -> (
+        Ui,
+        Arc<std::sync::atomic::AtomicBool>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let gate = Arc::new(std::sync::atomic::AtomicBool::new(open));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut ui = Ui::demo();
+        ui.ai_services = Services {
+            keys: Arc::new(nvp_ai::MemoryKeys::default()),
+            net: Arc::new(Painter {
+                gate: Arc::clone(&gate),
+                calls: Arc::clone(&calls),
+                fail_after,
+            }),
+        };
+        ui.settings.ai_provider = "openai".into();
+        ui.ai_services.keys.set("openai", "k").unwrap();
+        (ui, gate, calls)
+    }
+
+    fn picture_confirm(ui: &Ui, prompt: &str, count: u32) -> Confirm {
+        Confirm {
+            provider_id: "openai".into(),
+            config: ui.ai_config("openai").unwrap(),
+            request: AiRequest::TextToImage {
+                prompt: prompt.into(),
+                width: 512,
+                height: 512,
+            },
+            host: "api.openai.com".into(),
+            kind: JobKind::Picture,
+            preview: None,
+            subject: String::new(),
+            count,
+        }
+    }
+
+    #[test]
+    fn three_variations_are_three_layers_in_one_undo_step_and_three_history_entries() {
+        let (mut ui, _gate, calls) = painter_ui(true, None);
+        let layers = ui.doc.walk().len();
+        let steps = ui.history.len();
+        let c = picture_confirm(&ui, "a red fox", 3);
+        assert!(requests_line(c.count).contains("Requests: 3"));
+        assert!(requests_line(1).contains("Requests: 1"));
+        ui.ai_send(c);
+        wait(&mut ui);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(ui.doc.walk().len(), layers + 3, "{:?}", ui.message);
+        assert_eq!(ui.history.len(), steps + 1, "one undo step for all three");
+        ui.undo();
+        assert_eq!(ui.doc.walk().len(), layers, "one undo takes all three away");
+        let h = ui.ai.store.history();
+        assert_eq!(h.len(), 3);
+        assert!(h.iter().all(|e| e.status == crate::aistore::Status::Done));
+        assert!(
+            h.iter()
+                .all(|e| e.prompt == "a red fox" && e.model == "gpt-image-1")
+        );
+        let t = h[0].thumb.as_ref().expect("a thumbnail");
+        assert!(t.width <= 128 && t.height <= 128);
+        // The results are kept for this session: Place again makes one more layer.
+        ui.ai_place_again(h[1].id).unwrap();
+        assert_eq!(ui.doc.walk().len(), layers + 1);
+        assert!(ui.ai_place_again(9999).is_err());
+    }
+
+    #[test]
+    fn a_count_above_four_is_cut_and_other_kinds_send_one_request() {
+        let (mut ui, _gate, calls) = painter_ui(true, None);
+        let c = picture_confirm(&ui, "fox", 99);
+        ui.ai_send(c);
+        wait(&mut ui);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+        ui.ai.variations = 0;
+        assert_eq!(ui.ai.variation_count(), 1);
+        ui.ai.variations = 77;
+        assert_eq!(ui.ai.variation_count(), 4);
+    }
+
+    #[test]
+    fn cancel_stops_waiting_and_a_late_answer_is_never_applied() {
+        let (mut ui, gate, calls) = painter_ui(false, None);
+        let layers = ui.doc.walk().len();
+        let c = picture_confirm(&ui, "fox", 2);
+        ui.ai_send(c);
+        assert_eq!(ui.ai.api_state().0, "working");
+        assert!(ui.ai_poll(), "still waiting");
+        ui.ai_cancel();
+        assert_eq!(ui.ai.api_state().0, "idle");
+        // Let the workers finish after the cancel: their answers go nowhere.
+        gate.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!ui.ai_poll());
+        assert_eq!(ui.doc.walk().len(), layers, "nothing applied");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let h = ui.ai.store.history();
+        assert_eq!(h.len(), 2);
+        assert!(
+            h.iter()
+                .all(|e| e.status == crate::aistore::Status::Cancelled)
+        );
+        assert!(ui.message.clone().unwrap().contains("Stopped waiting"));
+        // Cancel with nothing running does nothing.
+        ui.ai_cancel();
+        assert_eq!(ui.ai.store.history().len(), 2);
+    }
+
+    #[test]
+    fn some_failures_are_reported_and_the_rest_still_arrive() {
+        let (mut ui, _gate, _calls) = painter_ui(true, Some(2));
+        let layers = ui.doc.walk().len();
+        let c = picture_confirm(&ui, "fox", 4);
+        ui.ai_send(c);
+        wait(&mut ui);
+        // Which two fail depends on thread timing, so only the counts are checked.
+        assert_eq!(ui.doc.walk().len(), layers + 2);
+        let h = ui.ai.store.history();
+        let failed = h
+            .iter()
+            .filter(|e| matches!(e.status, crate::aistore::Status::Failed(_)))
+            .count();
+        assert_eq!(failed, 2);
+        assert!(
+            ui.message.clone().unwrap().contains("2 of 4"),
+            "{:?}",
+            ui.message
+        );
+    }
+
+    #[test]
+    fn cancel_prompts_insert_and_ages_read_right() {
+        let (mut ui, gate, _calls) = painter_ui(false, None);
+        let c = picture_confirm(&ui, "a red fox", 1);
+        ui.ai_send(c);
+        assert!(ui.ai.job.is_some());
+        ui.ai_cancel();
+        gate.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Saved prompts: insert appends on a new line and stays within the limit.
+        ui.ai.prompt = "first".into();
+        ui.ai.store.save_prompt("Fox", "a red fox").unwrap();
+        assert!(ui.ai_insert_prompt("fox"));
+        assert_eq!(ui.ai.prompt, "first\na red fox");
+        assert!(!ui.ai_insert_prompt("missing"));
+        assert_eq!(ago(100, 100), "just now");
+        assert_eq!(ago(0, 125), "2 min ago");
+        assert_eq!(ago(0, 7300), "2 h ago");
+        assert_eq!(ago(0, 200_000), "2 days ago");
     }
 }

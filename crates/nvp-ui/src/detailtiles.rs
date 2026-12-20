@@ -690,6 +690,7 @@ fn draw_tile(
                     global_fill: None,
                     global_stroke: None,
                     overprint: false,
+                    repeater: None,
                 };
                 parts.push(nvp_vector::render(&data.transformed(t), clip));
             }
@@ -792,6 +793,9 @@ impl Worker {
         let thread = std::thread::Builder::new()
             .name("detail-render".into())
             .spawn(move || {
+                // The interface thread keeps showing the old picture meanwhile, so this work
+                // gives way to it (and its row-band helpers follow the lower priority).
+                let _ = nvp_raster::lower_thread_priority();
                 while let Ok(mut job) = take.recv() {
                     // Only the newest request is worth drawing.
                     while let Ok(newer) = take.try_recv() {

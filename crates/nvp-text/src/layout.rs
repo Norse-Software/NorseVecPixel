@@ -1880,6 +1880,7 @@ pub(crate) fn layout(
     if let Some(path) = &data.path {
         crate::textpath::follow(&mut lay, path, data.size);
     }
+    crate::animate::apply(&mut lay, data);
     Some(lay)
 }
 

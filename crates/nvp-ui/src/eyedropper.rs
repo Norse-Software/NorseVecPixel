@@ -195,6 +195,10 @@ pub struct Eyedropper {
     /// finished pick goes to the panel's fill or stroke (the selected shapes, else the colour of
     /// the next shape and the paint colour), and the tool that was active before comes back.
     pub panel_pick: Option<PanelPick>,
+    /// The dropper was started from a text colour control (the Text window or the Text tool's
+    /// options bar): the Text tool stays, the canvas picks instead of placing the caret, and the
+    /// next finished pick colours the selected letters (or all of the text).
+    pub text_pick: bool,
     last_pixel: Option<(i32, i32)>,
     last_hover: Option<Instant>,
 }
@@ -211,6 +215,7 @@ impl Default for Eyedropper {
             collect: false,
             recent: Vec::new(),
             panel_pick: None,
+            text_pick: false,
             last_pixel: None,
             last_hover: None,
         }
@@ -309,13 +314,14 @@ impl Ui {
     /// Saves a colour in Swatches and says so.
     pub fn keep_in_swatches(&mut self, rgb: [u8; 3]) {
         let code = hex([rgb[0], rgb[1], rgb[2], 255]);
+        let name = self.swatches.active().name.clone();
         self.message = Some(if self.swatches.add(rgb) {
             format!(
-                "{code} saved in Swatches ({} colours)",
+                "{code} saved in the palette {name} ({} colours)",
                 self.swatches.colors().len()
             )
         } else {
-            format!("{code} is already in Swatches")
+            format!("{code} is already in the palette {name}")
         });
     }
 
@@ -351,9 +357,46 @@ impl Ui {
         if self.tool != crate::persona::Tool::Eyedropper {
             self.eyedropper.panel_pick = None;
         }
+        if self.eyedropper.text_pick
+            && self
+                .text_colour_now()
+                .is_none_or(|_| self.tool != crate::persona::Tool::Text)
+        {
+            self.eyedropper.text_pick = false;
+        }
+    }
+
+    /// Starts a one-off pick for the text colour: the Text tool and the text being edited stay,
+    /// the next click on the picture gives its colour to the selected letters (or all of the
+    /// text, or the selected text layer) as one undo step, and typing goes on afterwards.
+    pub fn start_text_pick(&mut self) {
+        if self.text_colour_now().is_none() {
+            return;
+        }
+        self.eyedropper.panel_pick = None;
+        self.eyedropper.text_pick = true;
+        self.tool = crate::persona::Tool::Text;
+        self.message = Some("Click the picture to pick the text colour (Esc cancels)".into());
+    }
+
+    /// Ends a text colour pick without a colour. Returns whether one was running.
+    pub fn cancel_text_pick(&mut self) -> bool {
+        std::mem::take(&mut self.eyedropper.text_pick)
     }
 
     fn use_picked(&mut self, c: [u8; 4], finished: bool) {
+        if self.eyedropper.text_pick {
+            // Only the click itself counts: one undo step, and the text keeps its opacity.
+            if !finished {
+                return;
+            }
+            self.eyedropper.text_pick = false;
+            let alpha = self.text_colour_now().map_or(255, |t| t[3]);
+            self.end_text_colour();
+            self.set_text_colour([c[0], c[1], c[2], alpha]);
+            self.end_text_colour();
+            return;
+        }
         if let Some(p) = self.eyedropper.panel_pick {
             // A pick for the Colour panel: only the click itself counts (one undo step).
             if !finished {
@@ -400,7 +443,9 @@ pub fn input(response: &egui::Response, ui: &egui::Ui, app: &mut Ui, xf: Xf) {
     };
     // Paint colour follows the pointer while dragging; shapes are only changed by the click
     // itself (one undo step), never while the mouse is moving.
-    let live = app.eyedropper.target == PickTarget::Paint && app.eyedropper.panel_pick.is_none();
+    let live = app.eyedropper.target == PickTarget::Paint
+        && app.eyedropper.panel_pick.is_none()
+        && !app.eyedropper.text_pick;
     let commit = if live { down || released } else { released };
     let moved = app.eyedropper.last_pixel != Some((x, y));
     let due = app
@@ -938,7 +983,7 @@ mod tests {
             ui.message
                 .as_deref()
                 .unwrap_or("")
-                .contains("saved in Swatches")
+                .contains("saved in the palette")
         );
         pick(&mut ui, [9, 8, 7], true, true);
         assert_eq!(ui.swatches.colors().len(), before + 1, "no duplicates");

@@ -87,10 +87,26 @@ pub enum FileAction {
     ExportSmart,
     /// Choose a `.cube` look-up table for a new adjustment layer.
     LoadLut,
+    /// Choose a sound file for the timeline.
+    ImportAudio,
+    /// Open a Lottie JSON animation as a new document.
+    ImportLottie,
+    /// Write the document as a Lottie JSON animation.
+    ExportLottie,
+    /// Export the animated meme for a share target (`memeanimshare`).
+    MemeAnimated,
+    /// Choose the picture of a template setting (`animtemplates::State::picture_for`).
+    TemplatePicture,
+    /// Save the document as an animation template file.
+    SaveTemplate,
+    /// Add a template file to the person's templates.
+    ImportTemplate,
     /// Read a keyboard shortcut set from a file.
     ImportShortcuts,
     /// Write the keyboard shortcut set to a file.
     ExportShortcuts,
+    /// Read a CSV, TSV or JSON file as the data of a data merge.
+    LoadData,
 }
 
 /// Which setting a chosen folder goes to.
@@ -104,12 +120,22 @@ pub enum FolderTarget {
     Fonts,
     /// The folder exports are written to (kept in the document's export setup).
     Export,
+    /// The same, and then the export of that scope runs (Export Everything without a folder).
+    ExportThen(crate::exportui::Scope),
     /// The folder of pictures a batch reads.
     BatchInput,
     /// The folder a batch writes to.
     BatchOutput,
     /// The folder the plugins are in.
     Plugins,
+    /// The folder a PNG sequence of the timeline is written to (then the export runs).
+    AnimFrames,
+    /// The folder the render queue writes new jobs to.
+    RenderQueue,
+    /// The folder a data merge writes its files to.
+    MergeOut,
+    /// The folder a package is made in.
+    Package,
 }
 
 impl FileAction {
@@ -133,12 +159,20 @@ impl FileAction {
             FileAction::SavePalette => "Save palette",
             FileAction::ImportMacro => "Import macro",
             FileAction::AiWorkflow => "Choose a workflow file",
+            FileAction::LoadData => "Choose a data file",
             FileAction::AddPattern => "Choose a picture for the pattern library",
             FileAction::ExportMacro => "Export macro",
             FileAction::PlaceSmart => "Place as smart object",
             FileAction::ReplaceSmart => "Replace contents",
             FileAction::ExportSmart => "Export contents",
             FileAction::LoadLut => "Choose a look-up table",
+            FileAction::ImportAudio => "Add sound to the timeline",
+            FileAction::ImportLottie => "Import Lottie animation",
+            FileAction::ExportLottie => "Export Lottie animation",
+            FileAction::MemeAnimated => "Export animated meme",
+            FileAction::TemplatePicture => "Choose a picture for the template",
+            FileAction::SaveTemplate => "Save as template",
+            FileAction::ImportTemplate => "Import template",
             FileAction::ImportShortcuts => "Import shortcuts",
             FileAction::ExportShortcuts => "Export shortcuts",
         }
@@ -219,6 +253,8 @@ pub struct Ui {
     pub history: History,
     pub selected: Option<LayerId>,
     pub persona: Persona,
+    /// The playhead, playback and timeline state of the Effects persona (see `animui`).
+    pub anim: crate::animui::AnimState,
     pub tool: Tool,
     pub view: View,
     pub show_ui: bool,
@@ -229,6 +265,16 @@ pub struct Ui {
     pub gpu_label: String,
     /// The graphics adapter for Help > Report a Problem (name, driver, backend).
     pub gpu_report: crate::reportui::GpuInfo,
+    /// The program's graphics device, for exports composed on the card (`None` headless).
+    pub gpu_share: Option<crate::renderqueue::GpuShare>,
+    /// Video and sequence exports of the timeline (see `renderqueue`).
+    pub render_queue: crate::renderqueue::RenderQueue,
+    /// Decoded sound files of the timeline (see `audioui`).
+    pub audio_cache: crate::audioui::AudioCache,
+    /// Sound playback following the playhead (see `audioplay`).
+    pub audio_player: crate::audioplay::Player,
+    /// Frames of the timeline kept on the card for smooth playback (see `ramprev`).
+    pub ram_preview: crate::ramprev::RamPreview,
     /// Help > Report a Problem / Request a Feature: the report window.
     pub report: crate::reportui::State,
     /// The longest side of a texture the GPU can make (8192 until it is known), and whether the
@@ -245,9 +291,19 @@ pub struct Ui {
     pub gpu_over_budget: bool,
     pub brush: Brush,
     pub stroke: Option<ActiveStroke>,
-    /// The number of undo steps right after the layer of the stroke in progress was given room
-    /// for it (`canvas::make_paint_room`); the stroke's step takes that step in.
+    /// The number of undo steps before the stroke in progress made steps of its own to get
+    /// ready (a new layer to paint on, room on the layer: `canvas::make_paint_room`); the
+    /// stroke's step takes those steps in.
     pub paint_room: Option<usize>,
+    /// The layer selected before the stroke in progress made a new layer to paint on
+    /// (`paintlayer`): selected again when the stroke paints nothing and the layer goes.
+    pub paint_made_layer: Option<Option<LayerId>>,
+    /// Layers that paint was put on because the selected layer could not take it, with the
+    /// layer selected before (`paintlayer`): Undo selects that one again, Redo the new one.
+    pub paint_layers: Vec<(LayerId, Option<LayerId>)>,
+    /// Pictures placed in this session (File > Place, drops, pastes): the Move tool's Vector
+    /// focus picks them by a click even when they fill the whole page.
+    pub placed_pictures: std::collections::HashSet<LayerId>,
     pub mask_stroke: Option<ActiveMaskStroke>,
     /// An adjustment being edited with sliders: the layer and its settings before the edit,
     /// so the whole drag becomes one undo step.
@@ -311,6 +367,8 @@ pub struct Ui {
     pub image_new: Option<((f32, f32), (f32, f32))>,
     pub wrap_sigs: std::collections::HashMap<nvp_core::LayerId, u64>,
     pub wrap_synced: Option<(u64, u64)>,
+    /// Draws sharper pictures of text, tables and frames shown larger (`sharpui.rs`).
+    pub(crate) sharp_painter: Option<std::sync::Arc<crate::sharpui::FontPainter>>,
     pub pen: Option<crate::vectorui::PenState>,
     pub node_sel: Option<crate::vectorui::NodeSel>,
     pub node_dragging: bool,
@@ -326,8 +384,14 @@ pub struct Ui {
     pub contour_dialog: Option<crate::pathfinderui::ContourDialog>,
     /// Knife, Scissors, Blend and Repeat (pathops2ui.rs).
     pub pathops2: crate::pathops2ui::State,
+    /// The Merge Pictures window and its running job (mergepics.rs).
+    pub pic_merge: crate::mergepics::State,
     /// The Arrange Along Path window and its preview (arrangeui.rs).
     pub arrange: Option<crate::arrangeui::Session>,
+    /// The Meme window and the person's meme templates (`memeui.rs`).
+    pub meme: crate::memeui::State,
+    /// The template gallery and settings form (`animtemplates.rs`).
+    pub anim_templates: crate::animtemplates::State,
     /// The Quick Selection tool (quickselui.rs).
     pub quick_sel: crate::quickselui::QuickSelState,
     /// Settings of the Node tool's Simplify and Offset buttons.
@@ -370,6 +434,11 @@ pub struct Ui {
     pub stylus: crate::tablet::PenState,
     /// Smooths the pen's positions and pressure while it draws (`pensmooth`).
     pub pen_filter: crate::pensmooth::PenFilter,
+    /// What the tablet pad's rings and strips did last (`padmap`).
+    pub pad_mapper: crate::padmap::PadMapper,
+    /// The fingers on the canvas (`touchgest`), and whether a gesture of several owns it.
+    pub touch: crate::touchgest::TouchTracker,
+    pub touch_gesture: bool,
     /// Where the last brush, eraser or pencil stroke ended: Shift+click draws a straight line
     /// from there (`shiftline`).
     pub line_from: Option<crate::shiftline::LineFrom>,
@@ -402,6 +471,8 @@ pub struct Ui {
     /// A text colour being picked in the options bar without a text session: the layer and the
     /// history length right after its live undo step (the step is made again on each change).
     pub(crate) text_colour_step: Option<(LayerId, usize)>,
+    /// Redrawing the text being edited while a control is dragged (see `textui::TextRedraw`).
+    pub(crate) text_redraw: crate::textui::TextRedraw,
     pub palette: String,
     pub swatch_search: String,
     /// What the pen connection said (for the Input Monitor).
@@ -438,6 +509,9 @@ pub struct Ui {
     /// starts with, and the families used last.
     pub fonts: crate::textui::Fonts,
     pub text_session: Option<crate::textui::TextSession>,
+    /// The big Text window stays shut while text is typed on the canvas (a press or drag with
+    /// the Text tool, a double-click on text); it opens when asked for (options bar, Text menu).
+    pub text_window_hidden: bool,
     pub text_defaults: nvp_core::TextData,
     /// The group of rarer settings open in the Text window (not saved).
     pub text_tab: crate::textui::TextTab,
@@ -587,6 +661,8 @@ pub struct Ui {
     pub(crate) xf_box_cache: Option<(u64, Vec<LayerId>, Option<nvp_core::Rect>)>,
     /// Lasso path in progress, in document pixels.
     pub lasso_points: Vec<(f32, f32)>,
+    /// How the loop being drawn combines with the selection: the keys held when it started.
+    pub lasso_op: nvp_core::SelectOp,
     pub adjust: Option<Adjust>,
     /// Magic wand / bucket fill: allowed colour difference per channel, and whether only
     /// connected pixels count.
@@ -645,6 +721,16 @@ pub struct Ui {
     pub problem_ok: Option<PathBuf>,
     /// A file being read in the background for File > Open (`open_in_background`).
     pub opening: Option<OpenJob>,
+    /// The "Import PDF" window (which pages of a PDF with several to take).
+    pub pdf_ask: Option<crate::pdfimportui::PdfAsk>,
+    /// How the next PDF opened or placed is read (pages, resolution); the agent API and the
+    /// Import PDF window set it.
+    pub pdf_next: nvp_io::pdf_import::PdfOptions,
+    /// Files being placed in the background (`placement.rs`).
+    pub placing: Option<crate::placement::PlaceJob>,
+    /// Place files in the background (File > Place, drops, pasted files). Set by the window;
+    /// tests, headless runs and the agent API place at once.
+    pub place_async: bool,
     /// The Preferences window is open.
     pub prefs_open: bool,
     /// What Copy took: the marker text it put on the system clipboard, and the layers.
@@ -659,6 +745,15 @@ pub struct Ui {
     /// The system clipboard's picture tools (none in tests and headless runs), a read in
     /// progress, and the hash of the picture the last Copy put there.
     pub clip_backend: std::sync::Arc<dyn crate::sysclip::ClipBackend>,
+    /// Set by the wgpu callbacks when the graphics device (or the window surface, for good) is
+    /// lost, or the card runs out of memory (`gpulost.rs`).
+    pub gpu_watch: std::sync::Arc<crate::gpulost::GpuWatch>,
+    /// Some once a lost device has been handled: no GPU work any more, the window closes.
+    pub gpu_lost: Option<crate::gpulost::LostState>,
+    /// The end of the run keeps this run's recovery copies (after a lost device or a crash).
+    pub keep_recovery: bool,
+    /// How the person is told about a lost device (silent in tests and headless runs).
+    pub gpu_notifier: crate::gpulost::Notifier,
     pub clip_job: Option<crate::sysclip::ClipJob>,
     pub clip_image_hash: Option<u64>,
     /// The Input Monitor window and what it has seen.
@@ -674,6 +769,11 @@ pub struct Ui {
     pub monitor_icc: Option<nvp_core::IccData>,
     /// Exposure in stops for looking at a floating-point (HDR) document; not saved.
     pub hdr_ev: f32,
+    /// The space the next floating-point file opened or placed is read in (an agent's
+    /// `input_space`); `None` = the preference (`Settings::float_input`). Used once.
+    pub float_input_once: Option<nvp_core::WorkingSpace>,
+    /// Colour Mode window: a new working space converts the pixels (else reinterprets them).
+    pub scene_convert: bool,
     pub about_tab: crate::aboutui::AboutTab,
     pub input_log: crate::inputmon::InputLog,
     /// The snapshot that needs its small picture made.
@@ -703,6 +803,8 @@ pub struct Ui {
     pub sel_mask: Option<crate::selmask::Session>,
     /// Quick mask shows the areas that are NOT selected in red ("protected areas").
     pub quick_protect: bool,
+    /// A quick mask stroke that ends where it started also fills its inside (`quickloop.rs`).
+    pub quick_loop_fill: bool,
     /// The Selection Tools window (refine edge, border, colour range, tone).
     pub select_ui: crate::selectui::State,
     pub comp_name: String,
@@ -712,6 +814,8 @@ pub struct Ui {
     pub print: crate::printui::State,
     /// The plugins and their windows.
     pub plugins: crate::pluginsui::State,
+    /// Scripts: the Scripts window, the saved scripts and a script being run.
+    pub scripts: crate::scriptui::State,
     /// The AI image window, its key store and its network sender.
     pub ai: crate::aiui::State,
     pub ai_services: crate::aiui::Services,
@@ -733,6 +837,10 @@ pub struct Ui {
     /// The last preflight of the Export PDF window: document revision, the options it was made
     /// for, and what it found (recomputed when either changes).
     pub pdf_check: Option<(u64, nvp_pdf::PdfOptions, Vec<nvp_pdf::Issue>)>,
+    /// The data merge: the loaded table and the export settings.
+    pub merge: crate::datamergeui::MergeState,
+    /// The preflight window and the package window.
+    pub flight: crate::flightui::FlightState,
     /// False in the empty workspace shown when the start-up dialog is cancelled: there is no
     /// page, nothing can be drawn or saved, and a document is made with New or by opening or
     /// dropping a file.
@@ -777,6 +885,7 @@ impl Ui {
             history: History::new(),
             selected,
             persona: Persona::default(),
+            anim: Default::default(),
             tool: Tool::Brush,
             view: View::default(),
             show_ui: true,
@@ -784,6 +893,11 @@ impl Ui {
             layer_counter: 1,
             gpu_label: String::new(),
             gpu_report: Default::default(),
+            gpu_share: None,
+            render_queue: Default::default(),
+            audio_cache: Default::default(),
+            audio_player: Default::default(),
+            ram_preview: Default::default(),
             report: Default::default(),
             gpu_max_side: 8192,
             gpu_too_big: false,
@@ -794,6 +908,9 @@ impl Ui {
             brush: Brush::default(),
             stroke: None,
             paint_room: None,
+            paint_made_layer: None,
+            paint_layers: Vec::new(),
+            placed_pictures: std::collections::HashSet::new(),
             mask_stroke: None,
             adj_edit: None,
             fx_open: false,
@@ -834,6 +951,7 @@ impl Ui {
             image_new: None,
             wrap_sigs: std::collections::HashMap::new(),
             wrap_synced: None,
+            sharp_painter: None,
             pen: None,
             node_sel: None,
             node_dragging: false,
@@ -845,6 +963,9 @@ impl Ui {
             contour_dialog: None,
             pathops2: Default::default(),
             arrange: None,
+            pic_merge: Default::default(),
+            meme: Default::default(),
+            anim_templates: Default::default(),
             quick_sel: Default::default(),
             node_opts: crate::vectorui::NodeOpts::default(),
             grad_drag: None,
@@ -868,6 +989,9 @@ impl Ui {
             eyedropper: Default::default(),
             stylus: Default::default(),
             pen_filter: Default::default(),
+            pad_mapper: Default::default(),
+            touch: Default::default(),
+            touch_gesture: false,
             line_from: None,
             keymap: Default::default(),
             keymap_file: None,
@@ -887,6 +1011,7 @@ impl Ui {
             recent_colours: Vec::new(),
             pending_recent: None,
             text_colour_step: None,
+            text_redraw: Default::default(),
             palette: "Colors".into(),
             swatch_search: String::new(),
             pen_status: "not started".into(),
@@ -907,6 +1032,7 @@ impl Ui {
             view_spin: None,
             fonts: std::sync::Arc::new(std::sync::OnceLock::new()),
             text_session: None,
+            text_window_hidden: false,
             text_defaults: nvp_core::TextData::default(),
             text_tab: Default::default(),
             recent_fonts: Vec::new(),
@@ -990,6 +1116,7 @@ impl Ui {
             last_xf: None,
             xf_box_cache: None,
             lasso_points: Vec::new(),
+            lasso_op: nvp_core::SelectOp::Replace,
             adjust: None,
             wand_tolerance: 32,
             wand_contiguous: true,
@@ -1020,6 +1147,10 @@ impl Ui {
             known_problem: None,
             problem_ok: None,
             opening: None,
+            pdf_ask: None,
+            pdf_next: nvp_io::pdf_import::PdfOptions::default(),
+            placing: None,
+            place_async: false,
             prefs_open: false,
             layer_clip: None,
             clip_serial: 0,
@@ -1027,6 +1158,10 @@ impl Ui {
             clip_pastes: 0,
             selection_clip_made: false,
             clip_backend: std::sync::Arc::new(crate::sysclip::NoClipboard),
+            gpu_watch: std::sync::Arc::default(),
+            gpu_lost: None,
+            keep_recovery: false,
+            gpu_notifier: crate::gpulost::silent(),
             clip_job: None,
             clip_image_hash: None,
             input_monitor_open: false,
@@ -1036,6 +1171,8 @@ impl Ui {
             profile_for: None,
             monitor_icc: None,
             hdr_ev: 0.0,
+            float_input_once: None,
+            scene_convert: true,
             about_tab: Default::default(),
             input_log: Default::default(),
             snapshot_thumb_request: None,
@@ -1054,11 +1191,13 @@ impl Ui {
             quick_mask: None,
             sel_mask: None,
             quick_protect: false,
+            quick_loop_fill: true,
             select_ui: Default::default(),
             comp_name: String::new(),
             macros: Default::default(),
             print: Default::default(),
             plugins: Default::default(),
+            scripts: Default::default(),
             ai: Default::default(),
             ai_services: Default::default(),
             resources: Default::default(),
@@ -1071,6 +1210,8 @@ impl Ui {
             index_dialog: None,
             pdf_options: nvp_pdf::PdfOptions::default(),
             pdf_check: None,
+            merge: Default::default(),
+            flight: Default::default(),
             has_document: true,
             layer_drag: None,
             fx_collapsed: std::collections::HashSet::new(),
@@ -1081,7 +1222,7 @@ impl Ui {
             export_all_artboards: false,
             export_ext: None,
             recent: Recent::load(None),
-            swatches: Swatches::load(None),
+            swatches: Swatches::in_memory(),
             pending_file: None,
             message: None,
             message_since: None,
@@ -1154,11 +1295,18 @@ impl Ui {
         self.edit_mask = false;
     }
 
+    /// Invert Mask (Ctrl+I): what the selected layer's mask shows it hides and the other way
+    /// round. Without a mask nothing happens and the status line says so.
     pub fn invert_mask(&mut self) {
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.selected else {
+            self.message = Some("Select a layer with a mask to invert it".into());
+            return;
+        };
         if let Some(mut mask) = self.doc.mask(id).cloned() {
             mask.invert();
             self.exec(SetMask::new("Invert mask", id, Some(mask)));
+        } else {
+            self.message = Some("The selected layer has no mask to invert".into());
         }
     }
 
@@ -1435,6 +1583,10 @@ impl Ui {
             self.back_to_move();
             return true;
         }
+        // A pick of the text colour ends; the Text tool stays.
+        if self.cancel_text_pick() {
+            return true;
+        }
         let idle = self.move_drag.is_none()
             && self.rubber.is_none()
             && self.free_xf.is_none()
@@ -1549,6 +1701,8 @@ impl Ui {
                 Filter::LensBlur { .. } => "Lens blur",
                 Filter::Bloom { .. } => "Bloom",
                 Filter::OuterGlow { .. } => "Outer glow",
+                Filter::LumaToAlpha => "Luma to alpha",
+                Filter::ColourTransform { .. } => "Colour transform",
                 Filter::DropShadow { .. } => "Drop shadow",
                 Filter::InnerShade { .. } => "Inner shadow",
                 Filter::ColorOverlay { .. } => "Colour overlay",
@@ -1569,6 +1723,8 @@ impl Ui {
                 Filter::Dehaze { .. } => "Dehaze",
                 Filter::Cutout { .. } => "Cutout",
                 Filter::LensFlare(_) => "Lens flare",
+                Filter::StickerOutline(_) => "Sticker outline",
+                Filter::Fx(fx) => fx.kind.info().label,
             };
             self.history.record(Box::new(cmd.labelled(label)));
             self.note_applied_filter(layer, filter);
@@ -1603,10 +1759,12 @@ impl Ui {
             match ext(&p).as_str() {
                 e if from_plugins.iter().any(|x| x == e) => pictures.push(p),
                 e if nvp_raw::is_raw_extension(e) => pictures.push(p),
-                "nvp" | "psd" | "ora" | "kra" => documents.push(p),
+                "nvp" | "psd" | "ora" | "kra" | "xcf" => documents.push(p),
                 "nvpbrush" => brush_files.push(p),
-                "png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff" | "hdr" | "exr" | "svg"
-                | "svgz" => pictures.push(p),
+                "png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff" | "hdr" | "exr" | "gif"
+                | "jxl" | "svg" | "svgz" | "pdf" | "ai" | "eps" | "epsf" | "ps" | "dxf" => {
+                    pictures.push(p)
+                }
                 _ => skipped += 1,
             }
         }
@@ -1624,23 +1782,23 @@ impl Ui {
             if ignored > 0 {
                 notes.push(format!("{ignored} other dropped file(s) were ignored"));
             }
-        } else {
-            // With no document, or only the untouched start-up page, a picture becomes the document.
+        } else if pictures.len() == 1 && crate::pdfimportui::is_pdf(&pictures[0]) {
+            // One PDF: asks which pages when it has several, then opens or places it.
             let untouched = !self.has_document || (self.pristine && !self.is_dirty());
-            for (i, p) in pictures.iter().enumerate() {
-                let result = if i == 0 && untouched {
-                    self.open_any(p)
-                } else {
-                    self.place_file(p)
-                };
-                match result {
-                    Ok(m) if pictures.len() == 1 => notes.push(m),
-                    Ok(_) => {}
-                    Err(e) => notes.push(format!("{}: {e}", p.display())),
-                }
+            let p = pictures[0].clone();
+            match self.open_or_ask_pdf(&p, !untouched) {
+                Ok(m) => notes.push(m),
+                Err(e) => notes.push(format!("{}: {e}", p.display())),
             }
-            if pictures.len() > 1 && notes.is_empty() {
-                notes.push(format!("Added {} pictures", pictures.len()));
+        } else if !pictures.is_empty() {
+            // With no document, or only the untouched start-up page, a picture becomes the
+            // document; the rest are placed into it, in the order dropped, in the background
+            // when the window runs (`placement.rs`, which then says how it went).
+            let untouched = !self.has_document || (self.pristine && !self.is_dirty());
+            self.message = None;
+            self.place_files(pictures, untouched, false);
+            if let Some(m) = self.message.take() {
+                notes.push(m);
             }
         }
         if skipped > 0 {
@@ -1685,6 +1843,7 @@ impl Ui {
     /// Chooses between the system's file dialog and ours, and remembers it.
     pub fn set_builtin_file_dialog(&mut self, builtin: bool) {
         self.settings.builtin_file_dialog = builtin;
+        self.settings.file_dialog_chosen = true;
         self.use_portal = !builtin;
         self.settings.save(self.settings_file.as_deref());
     }
@@ -1789,15 +1948,38 @@ impl Ui {
                 self.export_set(e, false);
                 return Ok(format!("Export folder {}", dir.display()));
             }
+            FolderTarget::ExportThen(scope) => {
+                let mut e = self.export_edit();
+                e.folder = dir.display().to_string();
+                self.export_set(e, false);
+                self.export_request = Some(scope);
+                return Ok(format!("Exporting to {}", dir.display()));
+            }
             FolderTarget::BatchInput => {
                 self.macros.batch.input = dir.display().to_string();
                 return Ok(format!("Pictures from {}", dir.display()));
+            }
+            FolderTarget::AnimFrames => {
+                self.anim_start_export(dir.clone());
+                return Ok(format!("Writing frames to {}", dir.display()));
+            }
+            FolderTarget::RenderQueue => {
+                self.render_queue.draft.folder = Some(dir.clone());
+                return Ok(format!("New jobs are saved in {}", dir.display()));
             }
             FolderTarget::Plugins => {
                 s.plugin_dir = Some(dir.clone());
                 self.set_preferences(s);
                 self.plugins.load_from(Some(&dir));
                 return Ok(format!("Plugins are read from {}", dir.display()));
+            }
+            FolderTarget::MergeOut => {
+                self.merge.export.target = dir.clone();
+                return Ok(format!("Merged files go to {}", dir.display()));
+            }
+            FolderTarget::Package => {
+                self.flight.package_dir = Some(dir.clone());
+                return Ok(format!("The package goes to {}", dir.display()));
             }
             FolderTarget::BatchOutput => {
                 self.macros.batch.output = dir.display().to_string();
@@ -1824,6 +2006,7 @@ impl Ui {
         self.history.set_limit(s.undo_steps as usize);
         self.recent.set_keep(s.recent_count as usize);
         crate::uitext::sync(ctx, s.ui_text);
+        crate::lang::sync(&s.language, s.ui_direction);
         let delay = s.tooltip_delay_ms as f32 / 1000.0;
         if (ctx.global_style().interaction.tooltip_delay - delay).abs() > 1e-4 {
             ctx.all_styles_mut(|st| st.interaction.tooltip_delay = delay);
@@ -1889,14 +2072,16 @@ impl Ui {
             return;
         }
         const OPENABLE: &[&str] = &[
-            "nvp", "psd", "ora", "kra", "svg", "svgz", "png", "jpg", "jpeg", "webp", "tif", "tiff",
-            "hdr", "exr",
+            "nvp", "psd", "ora", "kra", "xcf", "svg", "svgz", "png", "jpg", "jpeg", "webp", "tif",
+            "tiff", "hdr", "exr", "gif", "jxl", "pdf", "ai", "eps", "epsf", "ps", "dxf",
         ];
         const EXPORTABLE: &[&str] = &[
-            "png", "jpg", "jpeg", "webp", "tif", "tiff", "hdr", "exr", "svg", "svgz", "psd", "ora",
+            "png", "jpg", "jpeg", "webp", "tif", "tiff", "hdr", "exr", "gif", "avif", "jxl", "svg",
+            "svgz", "psd", "ora",
         ];
         const PLACEABLE: &[&str] = &[
-            "svg", "svgz", "png", "jpg", "jpeg", "webp", "tif", "tiff", "hdr", "exr", "ora", "kra",
+            "svg", "svgz", "png", "jpg", "jpeg", "webp", "tif", "tiff", "hdr", "exr", "gif", "jxl",
+            "ora", "kra", "xcf", "pdf", "ai", "eps", "epsf", "ps", "dxf",
         ];
         let stem = self
             .current_path
@@ -1939,6 +2124,13 @@ impl Ui {
                     Mode::Open,
                     "Choose a workflow file",
                     &["json"],
+                    None,
+                    String::new(),
+                ),
+                FileAction::LoadData => (
+                    Mode::Open,
+                    "Choose a data file",
+                    &["csv", "tsv", "json", "txt"],
                     None,
                     String::new(),
                 ),
@@ -2015,6 +2207,54 @@ impl Ui {
                     None,
                     String::new(),
                 ),
+                FileAction::ImportAudio => (
+                    Mode::Open,
+                    "Add sound to the timeline",
+                    nvp_io::audio::AUDIO_EXTENSIONS,
+                    None,
+                    String::new(),
+                ),
+                FileAction::ImportLottie => (
+                    Mode::Open,
+                    "Import Lottie animation",
+                    &["json"],
+                    None,
+                    String::new(),
+                ),
+                FileAction::ExportLottie => (
+                    Mode::Save,
+                    "Export Lottie animation",
+                    &["json"],
+                    Some("json"),
+                    format!("{}.json", stem.as_deref().unwrap_or("animation")),
+                ),
+                FileAction::MemeAnimated => {
+                    let ext = self.meme_anim_extension();
+                    (
+                        Mode::Save,
+                        "Export animated meme",
+                        &["gif", "png", "webp", "webm", "mp4"],
+                        Some(ext),
+                        format!("{}.{ext}", stem.as_deref().unwrap_or("meme")),
+                    )
+                }
+                FileAction::TemplatePicture => (
+                    Mode::Open,
+                    "Choose a picture for the template",
+                    &["png", "jpg", "jpeg", "webp", "tif", "tiff"],
+                    None,
+                    String::new(),
+                ),
+                FileAction::SaveTemplate => (
+                    Mode::Save,
+                    "Save as template",
+                    &["nvp"],
+                    Some("nvp"),
+                    format!("{}.nvp", stem.as_deref().unwrap_or("template")),
+                ),
+                FileAction::ImportTemplate => {
+                    (Mode::Open, "Import template", &["nvp"], None, String::new())
+                }
                 FileAction::ProfileFile | FileAction::ColourProfile => (
                     Mode::Open,
                     "Choose colour profile",
@@ -2240,11 +2480,14 @@ impl Ui {
     }
 
     fn replace_document_in_place(&mut self, doc: Document, path: Option<PathBuf>) {
+        // An open transaction's commands belong to the document that is going away.
+        self.api_split_tx();
         // Whatever was asking for a size (the start-up dialog) is answered by this document.
         self.new_dialog = None;
         self.new_confirmed = false;
         self.notes_from_export = false;
         self.has_document = true;
+        self.paint_layers.clear();
         self.symbol_edit = None;
         self.symbol_sel = None;
         self.artboard_sel = None;
@@ -2265,6 +2508,7 @@ impl Ui {
             uid: self.next_tab_uid(),
             link: None,
         };
+        self.anim = Default::default();
         self.forget_document_caches();
     }
 
@@ -2291,6 +2535,15 @@ impl Ui {
     pub(crate) fn open_image32(&mut self, img: nvp_io::Rgba32Image) {
         let mut doc = Document::new(img.width, img.height, 72.0);
         doc.set_depth(nvp_core::Depth::F32);
+        // The file's values are linear in the chosen space: it becomes the working space.
+        let space = self.take_float_input();
+        doc.set_colour(nvp_core::ColorSetup {
+            scene: nvp_core::SceneSetup {
+                working: space,
+                ..Default::default()
+            },
+            ..doc.colour().clone()
+        });
         if let Ok(id) = doc.add_layer(None, "Background", LayerKind::Pixel)
             && let Some(pixels) = doc.pixels_mut(id)
         {
@@ -2348,6 +2601,10 @@ impl Ui {
         if crate::rawui::is_raw_path(path) {
             return self.open_raw(path);
         }
+        if crate::pdfimportui::is_pdf(path) {
+            let opts = self.pdf_next;
+            return self.open_pdf(path, opts);
+        }
         let is_nvp = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("nvp"));
@@ -2378,6 +2635,7 @@ impl Ui {
         let mut converted_from = None;
         match loaded {
             Loaded::Shapes(found) => self.open_shapes(found),
+            Loaded::Pdf(found) => self.open_pdf_drawing(*found),
             Loaded::SvgPicture(img, why) => {
                 self.open_image(img);
                 self.import_notes = vec![format!(
@@ -2419,6 +2677,9 @@ impl Ui {
     /// freezes the window. `.nvp`, RAW, plugin formats and known problem files take the ordinary
     /// path. The agent API and headless runs call `open_any`, which waits.
     pub fn open_in_background(&mut self, path: &std::path::Path) -> Result<String, String> {
+        if crate::pdfimportui::is_pdf(path) && !guardio::is_known_problem(path) {
+            return self.open_or_ask_pdf(path, false);
+        }
         let nvp = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("nvp"));
@@ -2483,60 +2744,76 @@ impl Ui {
         }
     }
 
-    /// Adds an image or SVG as a new layer. A drawing larger than the canvas is scaled down.
+    /// Adds an image or SVG as a new layer and waits for it (the agent API, tests, pasted
+    /// pictures). A drawing larger than the canvas is scaled down. The window places files with
+    /// `place_in_background` (`placement.rs`), which reads them on a worker thread with
+    /// [`load_for_place`] and applies them here with [`Ui::apply_placed`]: the same two steps.
     pub fn place_file(&mut self, path: &std::path::Path) -> Result<String, String> {
         if crate::rawui::is_raw_path(path) {
             return self.place_raw(path);
         }
-        let name = path
-            .file_stem()
-            .map_or_else(|| "Image".to_string(), |s| s.to_string_lossy().into_owned());
-        // A plain picture: a floating-point one keeps its values and a 16-bit one its 16 bits
-        // when it fits the graphics card.
-        let picture =
-            !is_svg_in(path) && !is_ora(path) && !is_kra(path) && !self.has_plugin_reader(path);
-        if picture {
-            let img = match guardio::read_picture(path, MAX_PICTURE_SIDE, true)? {
-                Picture::Float(hdr) => {
-                    self.place_image32(name, hdr);
-                    return Ok(format!("Placed {}", path.display()));
-                }
-                Picture::Deep(deep) => {
-                    let note = converted_note(deep.source_profile.as_deref());
-                    self.place_image16(name, deep);
-                    return Ok(format!("Placed {}{note}", path.display()));
-                }
-                Picture::Plain(img) => img,
-            };
+        if !has_own_reader(path) && self.has_plugin_reader(path) {
+            let img = self
+                .import_with_plugin(path)
+                .ok_or("no plugin reads this file")??;
             let note = converted_note(img.source_profile.as_deref());
             let (img, reduced) = img.fit_within(MAX_PICTURE_SIDE);
             let cut = reduced_note(reduced, &img, MAX_PICTURE_SIDE);
-            self.place_image(name, img);
+            self.place_image(file_layer_name(path), img);
             return Ok(format!("Placed {}{note}{cut}", path.display()));
         }
-        // An SVG goes in as editable shapes in one group (like File > Open), scaled down to fit
-        // and centred; only a drawing the shape import refuses falls back to the picture.
-        let mut svg_note = String::new();
-        if is_svg_in(path) && self.selected_image_frame().is_none() {
-            match self.place_svg_shapes(path, &name) {
-                Ok(msg) => return Ok(msg),
-                Err(why) => {
-                    svg_note = format!(" · placed as a picture, not as shapes: {why}");
+        let placed = load_for_place(path, self.place_target())?;
+        self.apply_placed(path, placed)
+    }
+
+    /// What a placed file is read for: the canvas size (an SVG is fitted to it while it is
+    /// parsed) and whether a picture frame is selected (then an SVG becomes a picture for it).
+    pub(crate) fn place_target(&self) -> PlaceTarget {
+        PlaceTarget {
+            pdf: self.pdf_next,
+            canvas: self.doc.canvas_size(),
+            frame: self.selected_image_frame().is_some(),
+        }
+    }
+
+    /// Puts what [`load_for_place`] read into the document as ONE undo step, at the top of the
+    /// root level (a picture goes into the selected picture frame instead, when one is).
+    pub(crate) fn apply_placed(
+        &mut self,
+        path: &std::path::Path,
+        placed: Placed,
+    ) -> Result<String, String> {
+        let name = file_layer_name(path);
+        let (img, svg_note) = match placed {
+            Placed::Pdf(found) => return self.place_pdf_found(path, &name, *found),
+            Placed::Picture(Picture::Float(hdr)) => {
+                self.place_image32(name, hdr);
+                return Ok(format!("Placed {}", path.display()));
+            }
+            Placed::Picture(Picture::Deep(deep)) => {
+                let note = converted_note(deep.source_profile.as_deref());
+                self.place_image16(name, deep);
+                return Ok(format!("Placed {}{note}", path.display()));
+            }
+            Placed::Picture(Picture::Plain(img)) => (img, String::new()),
+            // An SVG goes in as editable shapes in one group (like File > Open), scaled down to
+            // fit and centred; only a drawing the shape import refuses falls back to a picture.
+            Placed::Shapes { found, k, fit } => {
+                match self.place_svg_found(path, &name, found, k, fit) {
+                    Ok(msg) => return Ok(msg),
+                    Err(why) => {
+                        let (w, h) = self.doc.canvas_size();
+                        let img = guardio::read_svg_picture(path, Some((w, h)))?;
+                        (img, format!(" · placed as a picture, not as shapes: {why}"))
+                    }
                 }
             }
-        }
-        let img = if is_svg_in(path) {
-            let (w, h) = self.doc.canvas_size();
-            guardio::read_svg_picture(path, Some((w, h)))?
-        } else if is_ora(path) {
-            // An OpenRaster file placed as one picture: its merged image.
-            guardio::read_merged("ora", path)?
-        } else if is_kra(path) {
-            guardio::read_merged("kra", path)?
-        } else if let Some(read) = self.import_with_plugin(path) {
-            read?
-        } else {
-            guardio::read("import.image", path, || nvp_io::read_image(path))?
+            Placed::Flat(img, why) => (
+                img,
+                why.map_or_else(String::new, |w| {
+                    format!(" · placed as a picture, not as shapes: {w}")
+                }),
+            ),
         };
         let note = converted_note(img.source_profile.as_deref());
         let (img, reduced) = img.fit_within(MAX_PICTURE_SIDE);
@@ -2553,28 +2830,27 @@ impl Ui {
         None
     }
 
-    /// Places an SVG as a group of editable shapes named after the file, scaled down (never up)
-    /// to fit the canvas and centred, as ONE undo step. Nothing changes when this fails.
-    fn place_svg_shapes(&mut self, path: &std::path::Path, name: &str) -> Result<String, String> {
+    /// Places an SVG read as shapes (for a canvas of `fit` pixels at scale `k`) as a group of
+    /// editable shapes named after the file, scaled down (never up) to fit the canvas and
+    /// centred, as ONE undo step. When the canvas changed size since the file was read (an edit
+    /// while it was read in the background), the clip and mask pictures would be drawn at the
+    /// wrong scale, so the file is read again for the new size. Nothing changes when this fails.
+    fn place_svg_found(
+        &mut self,
+        path: &std::path::Path,
+        name: &str,
+        found: nvp_io::svg_shapes::SvgShapes,
+        k: f32,
+        fit: (u32, u32),
+    ) -> Result<String, String> {
         use nvp_core::Command;
-        let found = guardio::read_svg_shapes(path)?;
         let (cw, ch) = self.doc.canvas_size();
-        let (w, h) = (found.size.0 as f32, found.size.1 as f32);
-        let k = (cw as f32 / w).min(ch as f32 / h).clamp(0.1, 1.0);
-        // Clip and mask pictures are drawn at the placement scale, so import again at it.
-        let found = if (k - 1.0).abs() > f32::EPSILON {
-            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-            guardio::read_data("import.svg.data", || {
-                nvp_io::svg_shapes::import_shapes_from_bytes_at(&bytes, k)
-            })?
+        let (found, k) = if fit == (cw, ch) {
+            (found, k)
         } else {
-            found
+            guardio::read_svg_shapes_fitted(path, (cw, ch)).map_err(String::from)?
         };
-        let place = crate::svgimport::Place {
-            dx: (cw as f32 - w * k) / 2.0,
-            dy: (ch as f32 - h * k) / 2.0,
-            k,
-        };
+        let place = crate::svgimport::Place::centred(found.size, k, (cw, ch));
         let parent = Self::placed_parent();
         let mut group = nvp_core::AddLayer::new(parent, name, LayerKind::Group);
         group.apply(&mut self.doc).map_err(|e| e.to_string())?;
@@ -2644,8 +2920,12 @@ impl Ui {
     }
 
     pub(crate) fn place_image(&mut self, name: String, img: nvp_io::Rgba8Image) {
-        // With a picture frame selected, the picture goes into the frame.
-        if let Some(frame) = self.selected_image_frame() {
+        // With a picture frame selected, the picture goes into the frame; in a meme, into the
+        // first empty picture slot.
+        if let Some(frame) = self
+            .selected_image_frame()
+            .or_else(|| self.meme_empty_slot())
+        {
             self.fill_image_frame(frame, img);
             return;
         }
@@ -2659,11 +2939,35 @@ impl Ui {
         ));
         if let Some(new) = self.doc.walk().into_iter().find(|id| !before.contains(id)) {
             self.selected = Some(new);
+            self.placed_pictures.insert(new);
         }
     }
 
     /// Like `place_image` for a floating-point picture.
+    /// The file's values are linear in the space chosen for floating-point files
+    /// (`take_float_input`).
     pub(crate) fn place_image32(&mut self, name: String, img: nvp_io::Rgba32Image) {
+        let space = self.take_float_input();
+        self.place_image32_from(name, img, space);
+    }
+
+    /// Like `place_image32` for linear values of `space` (they are carried into the document's
+    /// working space).
+    pub(crate) fn place_image32_from(
+        &mut self,
+        name: String,
+        mut img: nvp_io::Rgba32Image,
+        space: nvp_core::WorkingSpace,
+    ) {
+        if let Some(scene) = self.doc.scene()
+            && scene.working != space
+        {
+            let m = nvp_core::scene::convert_matrix(space, scene.working);
+            for px in img.data.as_chunks_mut::<4>().0 {
+                let c = nvp_core::scene::apply(&m, [px[0], px[1], px[2]]);
+                px[..3].copy_from_slice(&c);
+            }
+        }
         let parent = Self::placed_parent();
         let before = self.doc.walk();
         self.exec(nvp_core::PlaceImage::new32(
@@ -2863,24 +3167,52 @@ impl Ui {
             self.cancel_free_transform();
             return;
         }
-        // Leaving quick mask is its own undo step, so Undo takes back the mask just made.
-        self.end_quick_mask();
+        // A stroke or drag on the canvas records its step when it is let go.
+        if self.canvas_gesture_running() {
+            return;
+        }
+        // The newest change first: a text being edited takes back its own changes, and live
+        // changes still waiting become steps of their own before anything is undone.
+        if self.undo_in_text_session() {
+            return;
+        }
+        // Quick mask mode takes back its own strokes, then ends itself (`selectui.rs`).
+        if self.undo_in_quick_mask() {
+            return;
+        }
+        self.commit_live_edits();
         self.liquify_commit();
+        let painted = self.paint_layers_present();
         match self.history.undo(&mut self.doc) {
-            Ok(true) => self.settle_saved_after_undo(),
+            Ok(true) => {
+                self.anim_after_history();
+                self.settle_saved_after_undo();
+                self.follow_paint_layers(&painted, true);
+            }
             Ok(false) => {}
             Err(e) => eprintln!("undo failed: {e}"),
         }
     }
 
     pub fn redo(&mut self) {
-        if self.free_xf.is_some() {
+        if self.free_xf.is_some() || self.canvas_gesture_running() {
             return;
         }
+        if self.redo_in_text_session() || self.redo_in_quick_mask() {
+            return;
+        }
+        // A live change still waiting is newer than anything there is to redo: recorded, it
+        // drops the redo steps, as any new change does.
+        self.commit_live_edits();
         self.end_quick_mask();
         self.liquify_commit();
+        let painted = self.paint_layers_present();
         match self.history.redo(&mut self.doc) {
-            Ok(true) => self.settle_saved_after_undo(),
+            Ok(true) => {
+                self.anim_after_history();
+                self.settle_saved_after_undo();
+                self.follow_paint_layers(&painted, false);
+            }
             Ok(false) => {}
             Err(e) => eprintln!("redo failed: {e}"),
         }
@@ -2928,6 +3260,7 @@ impl Ui {
         if doomed.is_empty() {
             return;
         }
+        let doomed = self.with_emptied_groups(doomed);
         let commands = doomed
             .into_iter()
             .map(|id| Box::new(nvp_core::RemoveLayer::new(id)) as Box<dyn nvp_core::Command>)
@@ -2936,6 +3269,61 @@ impl Ui {
         self.extra_selected.clear();
         self.edit_mask = false;
         self.exec_batch("Delete layers", commands);
+    }
+
+    /// `doomed` plus every group that the removal would leave with nothing but effect layers
+    /// (adjustment or live filter layers) or with no children at all, so a deleted object does not
+    /// leave an empty ghost group (or a bare effect wrapper) behind. Only groups that lose a
+    /// child now are looked at; the result holds the outermost layers to remove, so one
+    /// `RemoveLayer` each takes the leftover effect layers along. Symbol masters and instances
+    /// are left alone.
+    pub(crate) fn with_emptied_groups(&self, doomed: Vec<LayerId>) -> Vec<LayerId> {
+        let mut gone: std::collections::HashSet<LayerId> = doomed.iter().copied().collect();
+        let mut order = doomed;
+        let mut frontier = order.clone();
+        while let Some(id) = frontier.pop() {
+            let Some(parent) = self.doc.layer(id).and_then(|l| l.parent) else {
+                continue;
+            };
+            if gone.contains(&parent) || self.doc.instance_symbol(parent).is_some() {
+                continue;
+            }
+            let Some(group) = self.doc.layer(parent) else {
+                continue;
+            };
+            let empty = group.children.iter().all(|c| {
+                gone.contains(c)
+                    || self.doc.layer(*c).is_some_and(|l| {
+                        matches!(l.kind, LayerKind::Adjustment | LayerKind::LiveFilter)
+                    })
+            });
+            if empty
+                && group.kind == LayerKind::Group
+                && !self
+                    .doc
+                    .symbols()
+                    .iter()
+                    .any(|s| self.doc.symbol_master(s.id) == Some(parent))
+            {
+                gone.insert(parent);
+                order.push(parent);
+                frontier.push(parent);
+            }
+        }
+        // Keep only the outermost: a layer whose ancestor is going takes no command of its own.
+        order
+            .into_iter()
+            .filter(|&id| {
+                let mut up = self.doc.layer(id).and_then(|l| l.parent);
+                while let Some(p) = up {
+                    if gone.contains(&p) {
+                        return false;
+                    }
+                    up = self.doc.layer(p).and_then(|l| l.parent);
+                }
+                true
+            })
+            .collect()
     }
 
     pub fn duplicate_selected(&mut self) {
@@ -2998,20 +3386,26 @@ impl Ui {
         label: &'static str,
         make: impl FnOnce(Option<LayerId>) -> Box<dyn nvp_core::Command>,
     ) -> Option<LayerId> {
-        self.add_effect_layer_as(label, make, false)
+        self.add_effect_layer_as(label, make, false, true)
     }
 
     /// `add_effect_layer`; with `agent` the undo step goes through the agent API (so it joins an
-    /// open transaction and is labelled `Agent: ...`).
+    /// open transaction and is labelled `Agent: ...`). With `use_selection` a pixel selection
+    /// becomes the new layer's mask and is dropped, in the same undo step (`effectmask.rs`).
     pub(crate) fn add_effect_layer_as(
         &mut self,
         label: &'static str,
         make: impl FnOnce(Option<LayerId>) -> Box<dyn nvp_core::Command>,
         agent: bool,
+        use_selection: bool,
     ) -> Option<LayerId> {
         if !self.has_document {
             self.message = Some("Create or open a document first".into());
             return None;
+        }
+        if use_selection {
+            // What quick mask mode shows is the selection the new layer should take.
+            self.end_quick_mask();
         }
         let selected = self.selected.and_then(|id| self.doc.layer(id).cloned());
         let mut done: Vec<Box<dyn nvp_core::Command>> = Vec::new();
@@ -3077,17 +3471,19 @@ impl Ui {
             return None;
         }
         done.push(add);
+        let new = self.doc.walk().into_iter().find(|id| !before.contains(id));
+        if use_selection && let Some(new) = new {
+            self.selection_to_effect_mask(new, &mut done);
+        }
         let batch = Box::new(nvp_core::Batch::applied(label, done));
         if agent {
             self.api_record(batch);
         } else {
             self.history.record(batch);
         }
-        let new = self
-            .doc
-            .walk()
-            .into_iter()
-            .find(|id| !before.contains(id))?;
+        let new = new?;
+        // Undo of this step selects the layer that was selected before it again.
+        self.note_paint_layer(new, selected.as_ref().map(|l| l.id));
         self.selected = Some(new);
         self.extra_selected.clear();
         self.extra_for = self.selected;
@@ -3226,8 +3622,6 @@ pub struct VecpixelApp {
     ui: Ui,
     dock: DockState<Tab>,
     last_accent: Option<(Persona, theme::Look, theme::Mode)>,
-    /// The persona the dock was last arranged for (the Export persona has its own group).
-    dock_persona: Option<Persona>,
     composed_revision: Option<u64>,
     seen_epoch: u64,
     /// The view and document the detail render was made for, and the last one asked of the
@@ -3257,12 +3651,16 @@ pub struct VecpixelApp {
     view_made: Option<crate::modeui::ViewKey>,
     /// The pen connection (Wayland only), started on the first frame.
     tablet: Option<crate::tablet::Tablet>,
+    /// The pen's pressure and tilt on X11 (XInput 2, `x11pen`), and what it said so far.
+    x11_pen: Option<crate::x11pen::X11Pen>,
+    x11_merge: crate::x11pen::PenMerge,
     tablet_tried: bool,
     /// When the pen last reported, to ignore the system pointer while it is in use.
     pen_seen: Option<std::time::Instant>,
     /// The mask the canvas showed when it was last composed (`Ui::viewed_mask`).
     composed_view: Option<LayerId>,
-    composed_shown: (bool, Option<LayerId>, u64),
+    /// Outline mode, isolation, display copy, and whether sharper pictures could be drawn.
+    composed_shown: (bool, Option<LayerId>, u64, bool),
     /// The document as shown in outline mode or isolation (see `viewaids`), with its key.
     display: Option<(DisplayKey, Document)>,
     /// The texture limit (bytes) the picture was last composed under.
@@ -3281,7 +3679,11 @@ pub struct VecpixelApp {
 }
 
 impl VecpixelApp {
-    fn new(cc: &eframe::CreationContext<'_>, demo: bool) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        demo: bool,
+        gpu_watch: std::sync::Arc<crate::gpulost::GpuWatch>,
+    ) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         // The interface font (Noto Sans), in from the first frame.
         crate::uifont::install(&cc.egui_ctx);
@@ -3289,12 +3691,9 @@ impl VecpixelApp {
         let dock = layout::load(layout_file.as_deref()).unwrap_or_else(layout::default_dock);
 
         if let Some(rs) = &cc.wgpu_render_state {
-            // A graphics error (a texture the card cannot make, say) is written to the log; by
-            // default wgpu would end the program with a panic.
-            rs.device
-                .on_uncaptured_error(std::sync::Arc::new(|e: egui_wgpu::wgpu::Error| {
-                    eprintln!("graphics error: {e}");
-                }));
+            // Graphics errors go to the log (wgpu would panic by default); a lost device or an
+            // out-of-memory error is noted for the UI thread, which keeps the unsaved work.
+            crate::gpulost::watch_device(&rs.device, gpu_watch.clone(), Some(cc.egui_ctx.clone()));
             let canvas = GpuCanvas {
                 compositor: Compositor::new(&rs.device),
                 presenter: Presenter::new(&rs.device, rs.target_format),
@@ -3305,6 +3704,12 @@ impl VecpixelApp {
         let mut ui = if demo { Ui::demo() } else { Ui::new() };
         ui.saved_revision = ui.doc.revision();
         ui.autosave.dir = crate::recovery::default_dir();
+        ui.gpu_watch = gpu_watch;
+        if !demo {
+            ui.gpu_notifier = crate::gpulost::system_notice();
+        }
+        // Started again after a lost device: that run must have ended for its copies to show.
+        crate::gpulost::wait_for_previous_run();
         let left_behind = ui
             .autosave
             .dir
@@ -3357,7 +3762,9 @@ impl VecpixelApp {
             .take(5)
             .map(|(f, _)| f.clone())
             .collect();
-        ui.swatches = Swatches::load(Swatches::default_file());
+        ui.swatches = Swatches::load(Swatches::default_dir(), Swatches::default_file());
+        let chosen = ui.settings.swatch_palette.clone();
+        ui.swatches.select_slug(&chosen);
         ui.user_presets =
             crate::newdoc::UserPresets::load(crate::newdoc::UserPresets::default_file());
         ui.egui_ctx = Some(cc.egui_ctx.clone());
@@ -3380,12 +3787,15 @@ impl VecpixelApp {
         }
         if let Some(rs) = &cc.wgpu_render_state {
             ui.gpu_report = crate::reportui::GpuInfo::of(&rs.adapter.get_info());
+            ui.gpu_share = Some(crate::renderqueue::share_of(&rs.device, &rs.queue));
         }
         ui.gpu_label = cc
             .wgpu_render_state
             .as_ref()
             .map(|rs| rs.adapter.get_info().name)
             .unwrap_or_else(|| "none".into());
+        // The window places files in the background (`placement.rs`).
+        ui.place_async = true;
         // Files named on the command line open at once.
         if let Some(paths) = START_FILES.get() {
             ui.open_start_files(paths, std::time::Duration::from_secs(8));
@@ -3394,7 +3804,6 @@ impl VecpixelApp {
             ui,
             dock,
             last_accent: None,
-            dock_persona: None,
             composed_revision: None,
             seen_epoch: 0,
             detail_made: None,
@@ -3409,10 +3818,12 @@ impl VecpixelApp {
             detail_composed_at: std::time::Instant::now(),
             view_made: None,
             tablet: None,
+            x11_pen: None,
+            x11_merge: Default::default(),
             tablet_tried: false,
             pen_seen: None,
             composed_view: None,
-            composed_shown: (false, None, 0),
+            composed_shown: (false, None, 0, false),
             display: None,
             composed_budget: 0,
             composed_interactive: false,
@@ -3750,6 +4161,9 @@ impl VecpixelApp {
         gesture: Option<Vec<LayerId>>,
         per_frame: bool,
     ) {
+        // A tab opened this frame draws its sharper pictures too; once the fonts arrive, text
+        // shown larger is composed again with them.
+        self.ui.ensure_sharp_painter();
         let revision = self.ui.doc.revision();
         let view = self.ui.viewed_mask();
         let budget = u64::from(self.ui.settings.texture_limit_mb) * 1024 * 1024;
@@ -3757,6 +4171,7 @@ impl VecpixelApp {
             self.ui.outline_mode,
             self.ui.isolated(),
             self.ui.display_gen(),
+            self.ui.fonts.get().is_some(),
         );
         // Mask view and the display copies (outline, isolation, previews) are always composed
         // in full.
@@ -3772,6 +4187,13 @@ impl VecpixelApp {
             return;
         }
         self.refresh_display();
+        let kept = if self.ui.anim.playing && self.display.is_none() && view.is_none() {
+            self.ui.ram_preview_frame()
+        } else {
+            None
+        };
+        // A kept frame is shown whole: no kept parts of a playback gesture are needed.
+        let gesture = if kept.is_some() { None } else { gesture };
         let Some(rs) = frame.wgpu_render_state() else {
             return;
         };
@@ -3794,13 +4216,31 @@ impl VecpixelApp {
                     gpu.compositor
                         .compose_interactive(&rs.device, &rs.queue, doc);
                     self.gesture_epoch = Some(self.ui.epoch);
+                    // Playback frames composed at full size are kept for the RAM preview
+                    // (`encode_frame` refuses reduced ones).
+                    if self.ui.anim.playing && self.display.is_none() {
+                        self.ui
+                            .ram_preview_keep(&rs.device, &rs.queue, &gpu.compositor);
+                    }
                 }
                 (None, None) => {
                     if per_frame {
                         gpu.compositor.end_interaction();
                         self.gesture_epoch = None;
                     }
-                    gpu.compositor.compose(&rs.device, &rs.queue, doc);
+                    // Playback: a frame kept by the RAM preview is shown as it is; a frame
+                    // composed now is kept for the next time round.
+                    let shown = kept.is_some_and(|(tex, pipes)| {
+                        gpu.compositor
+                            .show_frame(&rs.device, &rs.queue, &pipes, &tex)
+                    });
+                    if !shown {
+                        gpu.compositor.compose(&rs.device, &rs.queue, doc);
+                        if self.ui.anim.playing && self.display.is_none() {
+                            self.ui
+                                .ram_preview_keep(&rs.device, &rs.queue, &gpu.compositor);
+                        }
+                    }
                 }
             }
             self.composed_interactive = gesture.is_some();
@@ -3871,7 +4311,9 @@ impl VecpixelApp {
         // walk every layer again and wait for the worker. The plain picture shows meanwhile and
         // one sharp render follows the release.
         if wanted.is_some() {
-            let gesture = ctx.input(|i| i.pointer.any_down()) || self.ui.stylus.down;
+            // Playback counts as a gesture: one sharp render follows when it stops.
+            let gesture =
+                ctx.input(|i| i.pointer.any_down()) || self.ui.stylus.down || self.ui.anim.playing;
             match detail_gate(gesture, self.detail_made.map(DetailKey::state), state) {
                 DetailGate::Go => {}
                 DetailGate::Hold => return,
@@ -4258,6 +4700,8 @@ impl VecpixelApp {
                         output: nvp_io::Output::Rgb,
                         indexed: None,
                         blend: self.ui.doc.blend_space(),
+                        animation: None,
+                        display: self.ui.doc.scene_view(),
                     };
                     guardio::write_part("export.image", &item.file, |tmp| {
                         nvp_io::write_image_linear_with(
@@ -4296,7 +4740,16 @@ impl VecpixelApp {
         };
         let result: Result<String, String> = match action {
             FileAction::Open => self.ui.open_in_background(&path),
-            FileAction::Place => self.ui.place_file(&path),
+            FileAction::Place => {
+                // In the background: the job says how it went when the file is in.
+                self.ui.message = None;
+                self.ui.place_files(vec![path.clone()], false, false);
+                Ok(self
+                    .ui
+                    .message
+                    .take()
+                    .unwrap_or_else(|| format!("Placing {}...", path.display())))
+            }
             FileAction::Export => self.export_image(frame, &path),
             FileAction::ExportArtboards => self.export_artboards(frame, &path),
             FileAction::ExportPdf => self.ui.export_pdf(&path),
@@ -4307,6 +4760,19 @@ impl VecpixelApp {
             FileAction::ProfileFile => self.ui.choose_export_profile(&path),
             FileAction::ColourProfile => self.ui.colour_profile_chosen(&path),
             FileAction::LoadLut => self.ui.add_lut_file(&path),
+            FileAction::ImportAudio => self
+                .ui
+                .audio_import(&path)
+                .map(|_| "Added the sound to the timeline".to_string()),
+            FileAction::ImportLottie => self.ui.lottie_import(&path),
+            FileAction::ExportLottie => self.ui.lottie_export(&path),
+            FileAction::MemeAnimated => self.ui.meme_anim_export_to(&path),
+            FileAction::TemplatePicture => self.ui.template_picture_chosen(&path),
+            FileAction::SaveTemplate => self
+                .ui
+                .template_save("", Some(&path))
+                .map(|p| format!("Saved the template {}", p.display())),
+            FileAction::ImportTemplate => self.ui.template_import(&path),
             FileAction::ImportBrushes => self.ui.import_brushes(&path),
             FileAction::ExportBrushes => self.ui.export_brushes(&path),
             FileAction::BrushTip => self.ui.load_brush_tip(&path),
@@ -4317,6 +4783,7 @@ impl VecpixelApp {
             FileAction::SavePalette => self.ui.save_palette_file(&path),
             FileAction::ImportMacro => self.ui.import_macro(&path),
             FileAction::AiWorkflow => self.ui.choose_ai_workflow(&path),
+            FileAction::LoadData => self.ui.data_merge_load(&path),
             FileAction::AddPattern => self.ui.add_pattern_file(&path),
             FileAction::ExportMacro => self.ui.export_macro(&path),
             FileAction::ImportShortcuts => self.ui.import_shortcuts(&path),
@@ -4444,6 +4911,10 @@ impl VecpixelApp {
         }
         // Indexed colour: PNG only, with the palette and dither as they are now.
         let mut options = self.ui.export_options_for(path);
+        // An animation: the visible top-level layers are the frames (GIF, or PNG as APNG).
+        if let Some(anim) = options.animation {
+            return self.ui.export_animation(path, &anim);
+        }
         // Shrinking and the background follow the document's blend space.
         options.blend = self.ui.doc.blend_space();
         // The size and background chosen in the export window.
@@ -4497,10 +4968,44 @@ impl VecpixelApp {
         let size = std::fs::metadata(path)
             .map(|m| format!(", {}", crate::exportsize::human_size(m.len())))
             .unwrap_or_default();
+        let profile = if matches!(
+            nvp_io::ExportFormat::from_path(path),
+            Some(
+                nvp_io::ExportFormat::Gif | nvp_io::ExportFormat::Avif | nvp_io::ExportFormat::Jxl
+            )
+        ) {
+            "sRGB colours".to_string()
+        } else {
+            format!("{} profile embedded", options.profile.label())
+        };
         Ok(format!(
-            "Exported {} ({w} x {h}{size}, {} profile embedded)",
+            "Exported {} ({w} x {h}{size}, {profile})",
+            path.display()
+        ))
+    }
+}
+
+impl Ui {
+    /// Writes the visible top-level layers of the document as an animation (`.gif`, or `.png` /
+    /// `.apng` as APNG), each layer one frame at the canvas size. Used by File > Export and the
+    /// agent API (`file_export` with `animation`).
+    pub fn export_animation(
+        &mut self,
+        path: &std::path::Path,
+        anim: &nvp_io::animation::AnimExport,
+    ) -> Result<String, String> {
+        let doc = &self.doc;
+        let frames = guardio::write_part("export.anim", path, |tmp| {
+            nvp_io::animation::export(tmp, doc, anim)
+        })?;
+        let (w, h) = self.doc.canvas_size();
+        let size = std::fs::metadata(path)
+            .map(|m| format!(", {}", crate::exportsize::human_size(m.len())))
+            .unwrap_or_default();
+        Ok(format!(
+            "Exported {} (animation of {frames} frame{}, {w} x {h}{size})",
             path.display(),
-            options.profile.label()
+            if frames == 1 { "" } else { "s" }
         ))
     }
 }
@@ -4724,8 +5229,13 @@ fn converted_note(profile: Option<&str>) -> String {
 }
 
 /// A format the program reads itself, before any plugin is asked: SVG, PSD, OpenRaster, KRA.
-fn has_own_reader(path: &std::path::Path) -> bool {
-    is_svg_in(path) || is_psd(path) || is_ora(path) || is_kra(path)
+pub(crate) fn has_own_reader(path: &std::path::Path) -> bool {
+    is_svg_in(path)
+        || is_psd(path)
+        || is_ora(path)
+        || is_kra(path)
+        || is_xcf(path)
+        || crate::pdfimportui::is_pdf(path)
 }
 
 /// What [`load_for_open`] read, before it becomes the open document.
@@ -4734,7 +5244,9 @@ pub(crate) enum Loaded {
     Shapes(nvp_io::svg_shapes::SvgShapes),
     /// An SVG the shape import refused, drawn as a picture, and why.
     SvgPicture(nvp_io::Rgba8Image, String),
-    /// A PSD, OpenRaster or KRA document and what it could not carry over.
+    /// A PDF (or PDF-compatible `.ai`) as pages of editable items.
+    Pdf(Box<nvp_io::pdf_import::PdfDrawing>),
+    /// A PSD, OpenRaster, KRA or XCF document and what it could not carry over.
     Layered(Box<nvp_core::Document>, Vec<String>),
     Picture(Picture),
 }
@@ -4749,9 +5261,26 @@ pub struct OpenJob {
 /// (shapes, else a picture), PSD, OpenRaster, KRA and pictures. `.nvp`, RAW and plugin formats
 /// are read by `Ui::open_any` itself. With isolation every reader here runs in a child process.
 pub(crate) fn load_for_open(path: &std::path::Path) -> Result<Loaded, String> {
+    load_for_open_with(path, &nvp_io::pdf_import::PdfOptions::default())
+}
+
+/// [`load_for_open`] with the options a PDF is read with.
+pub(crate) fn load_for_open_with(
+    path: &std::path::Path,
+    pdf: &nvp_io::pdf_import::PdfOptions,
+) -> Result<Loaded, String> {
+    if crate::pdfimportui::is_pdf(path) {
+        return crate::pdfimportui::load_pdf(path, pdf);
+    }
     if is_svg_in(path) {
         return match guardio::read_svg_shapes(path) {
-            Ok(found) => Ok(Loaded::Shapes(found)),
+            Ok(mut found) => {
+                // The shape pictures are drawn here (off the UI thread when opened in the
+                // background) for the document of the drawing's size `open_shapes` makes.
+                let size = found.size;
+                crate::svgimport::predraw_svg(&mut found, crate::svgimport::Place::HERE, size);
+                Ok(Loaded::Shapes(found))
+            }
             // The picture reader parses the same way: after a time-out it would only wait again.
             Err(why) if why.is_timeout() => Err(why.to_string()),
             Err(why) => {
@@ -4766,11 +5295,95 @@ pub(crate) fn load_for_open(path: &std::path::Path) -> Result<Loaded, String> {
         "ora"
     } else if is_kra(path) {
         "kra"
+    } else if is_xcf(path) {
+        "xcf"
+    } else if nvp_io::animation::sniff_file(path).is_some() {
+        // An animated GIF, PNG or WebP (any GIF): one layer per frame.
+        "anim"
     } else {
         return guardio::read_picture(path, MAX_PICTURE_SIDE, true).map(Loaded::Picture);
     };
     let (doc, warnings) = guardio::read_layered(kind, path)?;
     Ok(Loaded::Layered(Box::new(doc), warnings))
+}
+
+/// The layer name of a placed file: its name without the extension.
+pub(crate) fn file_layer_name(path: &std::path::Path) -> String {
+    path.file_stem()
+        .map_or_else(|| "Image".to_string(), |s| s.to_string_lossy().into_owned())
+}
+
+/// What a placed file is read for (see [`Ui::place_target`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PlaceTarget {
+    pub canvas: (u32, u32),
+    pub frame: bool,
+    /// How a PDF is read (pages, resolution).
+    pub pdf: nvp_io::pdf_import::PdfOptions,
+}
+
+/// What [`load_for_place`] read, before it goes into the document.
+pub(crate) enum Placed {
+    /// A PDF as pages of editable items.
+    Pdf(Box<nvp_io::pdf_import::PdfDrawing>),
+    /// A picture as the readers give it.
+    Picture(Picture),
+    /// An SVG as editable shapes, read for a canvas of `fit` pixels at scale `k`.
+    Shapes {
+        found: nvp_io::svg_shapes::SvgShapes,
+        k: f32,
+        fit: (u32, u32),
+    },
+    /// A drawing as one picture: an SVG for a picture frame, or one the shape import refused
+    /// (and why), or the merged picture of a `.ora` or `.kra` file.
+    Flat(nvp_io::Rgba8Image, Option<String>),
+}
+
+/// Reads a file for File > Place, a drop or a pasted file WITHOUT touching the program, so it
+/// can run on any thread: SVG (fitted shapes parsed once, else a picture), `.ora` and `.kra`
+/// (their merged picture) and pictures. RAW and plugin formats are placed by `Ui::place_file`
+/// itself. With isolation every reader here runs in a child process.
+pub(crate) fn load_for_place(path: &std::path::Path, t: PlaceTarget) -> Result<Placed, String> {
+    if crate::pdfimportui::is_pdf(path) {
+        return guardio::read_pdf(path, &t.pdf)
+            .map(|d| Placed::Pdf(Box::new(d)))
+            .map_err(String::from);
+    }
+    if is_svg_in(path) {
+        if !t.frame {
+            match guardio::read_svg_shapes_fitted(path, t.canvas) {
+                Ok((mut found, k)) => {
+                    // The shape pictures are drawn here, on the worker that reads the file, for
+                    // the place `Ui::place_svg_found` will put the drawing.
+                    let place = crate::svgimport::Place::centred(found.size, k, t.canvas);
+                    crate::svgimport::predraw_svg(&mut found, place, t.canvas);
+                    return Ok(Placed::Shapes {
+                        found,
+                        k,
+                        fit: t.canvas,
+                    });
+                }
+                // The picture reader parses the same way: after a time-out it would only wait.
+                Err(why) if why.is_timeout() => return Err(why.to_string()),
+                Err(why) => {
+                    let img = guardio::read_svg_picture(path, Some(t.canvas))?;
+                    return Ok(Placed::Flat(img, Some(why.to_string())));
+                }
+            }
+        }
+        let img = guardio::read_svg_picture(path, Some(t.canvas))?;
+        return Ok(Placed::Flat(img, None));
+    }
+    if is_ora(path) {
+        return guardio::read_merged("ora", path).map(|i| Placed::Flat(i, None));
+    }
+    if is_kra(path) {
+        return guardio::read_merged("kra", path).map(|i| Placed::Flat(i, None));
+    }
+    if is_xcf(path) {
+        return guardio::read_merged("xcf", path).map(|i| Placed::Flat(i, None));
+    }
+    guardio::read_picture(path, MAX_PICTURE_SIDE, true).map(Placed::Picture)
 }
 
 fn is_ora(path: &std::path::Path) -> bool {
@@ -4781,6 +5394,11 @@ fn is_ora(path: &std::path::Path) -> bool {
 fn is_kra(path: &std::path::Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("kra"))
+}
+
+fn is_xcf(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xcf"))
 }
 
 fn is_psd(path: &std::path::Path) -> bool {
@@ -4833,7 +5451,13 @@ impl VecpixelApp {
                     ctx.request_repaint();
                 }));
             }
-            _ => self.ui.pen_status = "no pen protocol on this window system (X11)".into(),
+            Ok(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)) => {
+                let ctx = ctx.clone();
+                self.x11_pen = Some(crate::x11pen::start(None, move || {
+                    ctx.request_repaint();
+                }));
+            }
+            _ => self.ui.pen_status = "no pen protocol on this window system".into(),
         }
     }
 
@@ -4841,12 +5465,20 @@ impl VecpixelApp {
     /// tools. While the pen is in use the system's own pointer events are dropped (some
     /// compositors send both).
     fn pen_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.x11_pen.is_some() {
+            self.x11_pen_input(ctx, raw);
+            return;
+        }
         let Some(tablet) = &self.tablet else { return };
         self.ui.pen_status = tablet.status();
         self.ui.pen_outputs = tablet.outputs();
         self.ui.pen_screen = ctx.input(|i| i.viewport().monitor_size.map(|v| (v.x, v.y)));
         self.ui.stylus.trail.clear();
         let samples: Vec<_> = tablet.rx.try_iter().collect();
+        let pad: Vec<_> = tablet.pad_rx.try_iter().take(256).collect();
+        for e in pad {
+            self.ui.take_pad_event(e);
+        }
         let recent = self
             .pen_seen
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(120));
@@ -4873,6 +5505,43 @@ impl VecpixelApp {
         raw.events.extend(events);
         if !self.ui.stylus.trail.is_empty() {
             ctx.request_repaint();
+        }
+    }
+
+    /// The pen on X11: winit reports where it is, the XInput 2 thread (`x11pen`) its pressure
+    /// and tilt. While the pen is near, the frame's pointer events are replaced by pen samples
+    /// made from them, so the tools see the same as on Wayland.
+    fn x11_pen_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let Some(pen) = &self.x11_pen else { return };
+        self.ui.pen_status = pen.status();
+        self.ui.stylus.trail.clear();
+        let now = std::time::Instant::now();
+        for r in pen.rx.try_iter().take(4096) {
+            self.x11_merge.take(&r, now);
+        }
+        let zoom = ctx.zoom_factor().max(0.01);
+        let last_pos = ctx.input(|i| i.pointer.latest_pos());
+        let Some(samples) = self.x11_merge.samples(&raw.events, zoom, last_pos, now) else {
+            return;
+        };
+        raw.events.retain(|e| {
+            !matches!(
+                e,
+                egui::Event::PointerMoved(_)
+                    | egui::Event::PointerButton { .. }
+                    | egui::Event::PointerGone
+                    | egui::Event::Touch { .. }
+            )
+        });
+        let mods = ctx.input(|i| i.modifiers);
+        let ui = &mut self.ui;
+        ui.pen_filter.strength = ui.settings.pen_smoothing;
+        let events =
+            crate::tablet::apply_samples(&mut ui.stylus, &mut ui.pen_filter, &samples, zoom, mods);
+        raw.events.extend(events);
+        if self.x11_merge.near(now) {
+            // Keep looking while the pen is near (it says when it leaves only by going quiet).
+            ctx.request_repaint_after(crate::x11pen::ACTIVE_FOR);
         }
     }
 }
@@ -4925,6 +5594,21 @@ pub(crate) fn chrome_regions(ui: &mut egui::Ui, app: &mut Ui, dock: &mut DockSta
         .frame(bar_frame(theme::STATUS_BAR_HEIGHT, theme::STATUS_CONTROL))
         .show(ui, |ui| menus::status_bar(ui, app));
     crate::floating::note_layout(ui.ctx(), floating);
+    let effects = app.persona == Persona::Effects && app.show_ui;
+    if effects && !floating {
+        // The Effects persona: the timeline along the bottom, under the canvas.
+        egui::Panel::bottom("timeline")
+            .resizable(true)
+            .default_size(crate::animui::TIMELINE_DEFAULT_HEIGHT)
+            .min_size(120.0)
+            .max_size((ui.available_height() * 0.6).max(140.0))
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::tokens().panel)
+                    .inner_margin(egui::Margin::same(6)),
+            )
+            .show(ui, |ui| crate::animui::timeline(ui, app));
+    }
     if floating {
         // Tools, options, panels and tabs float over the canvas, which fills the rest.
         crate::floating::cards(ui, app, dock);
@@ -4935,7 +5619,8 @@ pub(crate) fn chrome_regions(ui: &mut egui::Ui, app: &mut Ui, dock: &mut DockSta
     if app.show_ui {
         // The tool column and the panels can each stand on either side; the tools are always
         // outermost.
-        let (tools_right, panels_left) = (app.settings.tools_right, app.settings.panels_left);
+        let (tools_right, panels_left) =
+            (app.settings.tools_on_right(), app.settings.panels_on_left());
         let tools = if tools_right {
             egui::Panel::right("tools")
         } else {
@@ -4946,10 +5631,14 @@ pub(crate) fn chrome_regions(ui: &mut egui::Ui, app: &mut Ui, dock: &mut DockSta
             .exact_size(menus::TOOL_COLUMN_WIDTH)
             .frame(egui::Frame::new().fill(theme::tokens().chrome))
             .show(ui, |ui| menus::tool_column(ui, app));
+        // The Effects side (Inspector and Library) keeps a width of its own: its rows are
+        // wider than the dock's panels, and sharing one width made the dock wider in the
+        // other personas after a visit to Effects.
+        let side_id = if effects { "effects_side" } else { "panels" };
         let panels = if panels_left {
-            egui::Panel::left("panels")
+            egui::Panel::left(side_id)
         } else {
-            egui::Panel::right("panels")
+            egui::Panel::right(side_id)
         };
         // A narrow gutter of chrome between the canvas and the panels, nothing on the other
         // sides (the window edge and the bars above and below are already there).
@@ -4963,10 +5652,18 @@ pub(crate) fn chrome_regions(ui: &mut egui::Ui, app: &mut Ui, dock: &mut DockSta
             .fill(theme::tokens().chrome)
             .inner_margin(gutter);
         panels
-            .default_size(300.0)
+            .default_size(if effects {
+                crate::animui::SIDE_DEFAULT_WIDTH
+            } else {
+                300.0
+            })
             .min_size(220.0)
             .frame(frame)
             .show(ui, |ui| {
+                if effects {
+                    crate::animui::side_panels(ui, app);
+                    return;
+                }
                 let style = theme::dock_style(ui.style());
                 dock_inside(ui, app, dock, style);
             });
@@ -5071,8 +5768,8 @@ const PANEL_GUTTER: i8 = 4;
 
 impl eframe::App for VecpixelApp {
     fn on_exit(&mut self) {
-        // A normal end: nothing is left to recover.
-        self.ui.clear_recovery();
+        // A normal end: nothing is left to recover (after a lost device the copies stay).
+        self.ui.end_of_run();
         // "Restart Now" after an installed update: start the new AppImage as a new process.
         if let Some(p) = self.ui.update.restart_into.take()
             && let Err(e) = nvp_update::install::restart(&p)
@@ -5086,6 +5783,33 @@ impl eframe::App for VecpixelApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if self.device_lost(&ctx) {
+            return;
+        }
+        crate::gpulost::guarded(self, |a| &mut a.ui, |a| a.frame_ui(ui, frame));
+        // Lost during this frame: keep the work now, before the frame goes to the GPU.
+        self.device_lost(&ctx);
+    }
+}
+
+impl VecpixelApp {
+    /// Handles a lost graphics device: recovery copies, notice, the window closes without
+    /// questions. True while the device is lost (no GPU work may be done).
+    fn device_lost(&mut self, ctx: &egui::Context) -> bool {
+        if !self.ui.gpu_loss_tick() {
+            return false;
+        }
+        if !self.force_close {
+            self.force_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            crate::gpulost::exit_watchdog();
+        }
+        true
+    }
+
+    /// One frame of the program.
+    fn frame_ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.start_tablet(&ctx, frame);
         // Icons pick their 16 or 24 grid master by the physical pixels they cover.
@@ -5130,19 +5854,6 @@ impl eframe::App for VecpixelApp {
             layout::forget_fit(&ctx);
             layout::reveal_selected_layer(&ctx);
         }
-        // Entering or leaving the Export persona (by its button, a key or an agent).
-        let persona = self.ui.persona;
-        if self.dock_persona != Some(persona) {
-            let was_export = self.dock_persona == Some(Persona::Export);
-            if persona == Persona::Export || was_export {
-                layout::apply(
-                    &mut self.dock,
-                    layout::PanelRequest::ExportPersona(persona == Persona::Export),
-                );
-                layout::forget_fit(&ctx);
-            }
-            self.dock_persona = Some(persona);
-        }
         apply_panel_request(&ctx, &mut self.ui, &mut self.dock);
         self.ui.dock_bytes = layout::for_saving(&ctx, &self.dock);
         self.ui.open_panels = Tab::ALL
@@ -5175,6 +5886,8 @@ impl eframe::App for VecpixelApp {
         crate::exportdialog::dialog(&ctx, &mut self.ui);
         crate::pdfui::dialog(&ctx, &mut self.ui);
         crate::fieldsui::dialogs(&ctx, &mut self.ui);
+        crate::datamergewin::window(&ctx, &mut self.ui);
+        crate::flightui::windows(&ctx, &mut self.ui);
         crate::recovery::dialog(&ctx, &mut self.ui);
         crate::guardio::window(&ctx, &mut self.ui);
         crate::prefsui::window(&ctx, &mut self.ui);
@@ -5183,11 +5896,14 @@ impl eframe::App for VecpixelApp {
         crate::reportui::window(&ctx, &mut self.ui);
         self.ui.update_reminder_tick(Some(&ctx));
         crate::updateui::reminder_window(&ctx, &mut self.ui);
+        crate::placement::progress_window(&ctx, &mut self.ui);
         crate::helpui::window(&ctx, &mut self.ui);
         crate::workspaces::window(&ctx, &mut self.ui);
         crate::pathfinderui::contour_window(&ctx, &mut self.ui);
         crate::pathops2ui::window(&ctx, &mut self.ui);
         crate::arrangeui::window(&ctx, &mut self.ui);
+        crate::mergepics::window(&ctx, &mut self.ui);
+        crate::memeui::window(&ctx, &mut self.ui);
         crate::modeui::window(&ctx, &mut self.ui);
         crate::keysui::shortcuts_window(&ctx, &mut self.ui);
         crate::keysui::toolbar_window(&ctx, &mut self.ui);
@@ -5196,9 +5912,12 @@ impl eframe::App for VecpixelApp {
         crate::fontmgrui::window(&ctx, &mut self.ui);
         crate::snapshotsui::window(&ctx, &mut self.ui);
         crate::extraops::ratio_window(&ctx, &mut self.ui);
+        crate::pdfimportui::ask_window(&ctx, &mut self.ui);
         crate::compsui::window(&ctx, &mut self.ui);
         crate::colourbookui::recolour_window(&ctx, &mut self.ui);
         crate::channelsui::window(&ctx, &mut self.ui);
+        crate::renderqueue::window(&ctx, &mut self.ui);
+        self.ui.ram_preview_tick(&ctx);
         crate::selectui::window(&ctx, &mut self.ui);
         crate::selmask::window(&ctx, &mut self.ui);
         crate::macrosui::macros_window(&ctx, &mut self.ui);
@@ -5206,7 +5925,9 @@ impl eframe::App for VecpixelApp {
         crate::macrosui::batch_window(&ctx, &mut self.ui);
         crate::printui::window(&ctx, &mut self.ui);
         crate::pluginsui::windows(&ctx, &mut self.ui);
+        crate::scriptui::window(&ctx, &mut self.ui);
         crate::effectsui::window(&ctx, &mut self.ui);
+        crate::animui::exprui::window(&ctx, &mut self.ui);
         crate::textpathui::window(&ctx, &mut self.ui);
         crate::blendui::window(&ctx, &mut self.ui);
         crate::rawui::window(&ctx, &mut self.ui);
@@ -5319,6 +6040,23 @@ pub(crate) fn shortcuts(ctx: &egui::Context, ui: &mut Ui) {
         if typing && !action.works_while_typing() {
             continue;
         }
+        // With no document there are no panels worth hiding: Tab moves the keyboard through
+        // the welcome tiles instead.
+        if !ui.has_document && matches!(action, crate::keymap::Action::TogglePanels) {
+            continue;
+        }
+        // Timeline keys work in the Effects persona only, and need exactly their modifiers
+        // (Space must not take Shift+Space, which turns the view).
+        if let crate::keymap::Action::Anim(_) = action {
+            let m = ctx.input(|i| i.modifiers);
+            if ui.persona != crate::persona::Persona::Effects
+                || m.shift != shortcut.shift
+                || m.alt != shortcut.alt
+                || m.command != shortcut.ctrl
+            {
+                continue;
+            }
+        }
         let short = shortcut.to_egui();
         if ctx.input_mut(|i| i.consume_shortcut(&short)) {
             // R held turns the view (`viewspin`); a short press still does what R is bound to,
@@ -5354,7 +6092,13 @@ pub(crate) fn shortcuts(ctx: &egui::Context, ui: &mut Ui) {
         }
         let clear_del = KeyboardShortcut::new(Modifiers::NONE, Key::Delete);
         let clear_bs = KeyboardShortcut::new(Modifiers::NONE, Key::Backspace);
-        if ui.tool == crate::persona::Tool::Node
+        if ui.persona == crate::persona::Persona::Effects
+            && !ui.anim.keys_sel.is_empty()
+            && ctx.input_mut(|i| i.consume_shortcut(&clear_del) || i.consume_shortcut(&clear_bs))
+        {
+            let keys = std::mem::take(&mut ui.anim.keys_sel);
+            ui.anim_delete_keys(&keys);
+        } else if ui.tool == crate::persona::Tool::Node
             && (ui.node_sel.is_some() || !ui.selected_nodes().is_empty())
             && ctx.input_mut(|i| i.consume_shortcut(&clear_del) || i.consume_shortcut(&clear_bs))
         {
@@ -5406,6 +6150,7 @@ impl Ui {
     pub fn run_action(&mut self, action: crate::keymap::Action) {
         use crate::keymap::Action as A;
         match action {
+            A::Anim(k) => self.anim_run_key(k),
             A::Undo => self.undo(),
             A::Redo => self.redo(),
             A::New => self.request(Request::New),
@@ -5454,6 +6199,11 @@ impl Ui {
             A::ToggleSnapping => self.toggle_snapping(),
             A::TogglePanels => self.show_ui = !self.show_ui,
             A::ViewMask => self.view_mask = !self.view_mask,
+            A::InvertMask => {
+                if self.has_document {
+                    self.invert_mask();
+                }
+            }
             A::QuickMask => {
                 if self.has_document {
                     self.toggle_quick_mask();
@@ -5502,13 +6252,11 @@ impl Ui {
                 let topic = self.context_help_topic();
                 self.open_help(topic);
             }
-            A::ExportEverything => {
-                self.export_settle(false);
-                self.export_request = Some(crate::exportui::Scope::All);
-            }
+            A::ExportEverything => self.request_export(crate::exportui::Scope::All),
             A::Tool(tool) => {
-                // Only a tool the current persona shows can be picked by its key.
-                if self.persona_tools(self.persona).contains(&tool) {
+                // A tool of the current persona: in its column, or left out of the standard
+                // column (its key still works). Tools of other personas wait for those.
+                if self.persona_offers(self.persona, tool) {
                     self.tool = tool;
                     self.sync_tool_brush();
                 }
@@ -5585,6 +6333,17 @@ fn run_with(backend: Backend, demo: bool) -> eframe::Result {
                 Some(adapter_choice(prefs.adapter.clone(), prefs.power));
         }
     }
+    // egui-wgpu recreates a lost surface itself; one that is lost again and again counts as a
+    // lost device (`gpulost.rs`).
+    let gpu_watch = std::sync::Arc::new(crate::gpulost::GpuWatch::default());
+    let usual = wgpu_options.on_surface_status.clone();
+    let watch = gpu_watch.clone();
+    wgpu_options.on_surface_status = std::sync::Arc::new(move |status| {
+        if matches!(status, egui_wgpu::wgpu::CurrentSurfaceTexture::Lost) {
+            watch.note_surface_lost_at(std::time::Instant::now());
+        }
+        usual(status)
+    });
     let options = eframe::NativeOptions {
         wgpu_options,
         event_loop_builder: (backend == Backend::X11).then(|| {
@@ -5612,7 +6371,7 @@ fn run_with(backend: Backend, demo: bool) -> eframe::Result {
     eframe::run_native(
         "Norse Vecpixel",
         options,
-        Box::new(move |cc| Ok(Box::new(VecpixelApp::new(cc, demo)))),
+        Box::new(move |cc| Ok(Box::new(VecpixelApp::new(cc, demo, gpu_watch)))),
     )
 }
 
@@ -7504,6 +8263,8 @@ mod tests {
         assert_eq!(ui.last_dir.as_deref(), Some(pics.as_path()));
         let again = crate::settings::Settings::load(Some(&file));
         assert_eq!(again.last_dir.as_deref(), Some(pics.as_path()));
+        // Nobody picked a dialog, so the built-in one stays the standard after the restart.
+        assert!(again.builtin_file_dialog && !again.file_dialog_chosen);
         // A new program with those settings starts its dialogs there.
         let mut next = Ui::new();
         next.settings = again;
@@ -7783,6 +8544,7 @@ mod tests {
         ui.set_info(nvp_core::DocInfo {
             title: "Book".into(),
             author: "Ann".into(),
+            ..Default::default()
         });
         let plain = |ui: &mut Ui, text: &str| -> nvp_core::LayerId {
             ui.begin_text_in(None, (700.0, 50.0), nvp_core::FrameData::default());
@@ -7800,6 +8562,7 @@ mod tests {
         ui.set_info(nvp_core::DocInfo {
             title: "A much longer title".into(),
             author: "Ann".into(),
+            ..Default::default()
         });
         ui.resync_wrapped_text();
         assert!(width(&ui, with_title) > width(&ui, literal) * 2);
@@ -9732,6 +10495,38 @@ mod startup_probe {
             .expect("send");
         ui.poll_portal();
         assert!(ui.dialog.is_some() && !ui.use_portal);
+    }
+
+    /// The built-in dialog is the standard; picking the system dialog in View > File Dialogs is
+    /// remembered across a restart, and so is picking the built-in one again.
+    #[test]
+    fn a_picked_file_dialog_is_remembered_and_the_built_in_one_is_the_standard() {
+        let dir = std::env::temp_dir().join(format!(
+            "nvp-ui-test-{}-file-dialog-choice",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("settings.txt");
+        let mut ui = Ui::new();
+        ui.settings_file = Some(file.clone());
+        assert!(
+            ui.settings.builtin_file_dialog,
+            "the built-in dialog is the standard"
+        );
+        // A settings file of an older version (it always wrote `system`) is not a choice.
+        std::fs::write(&file, "ui_scale=1\nfile_dialog=system\n").expect("write");
+        let old = crate::settings::Settings::load(Some(&file));
+        assert!(old.builtin_file_dialog && !old.file_dialog_chosen);
+
+        ui.set_builtin_file_dialog(false);
+        assert!(ui.use_portal);
+        let again = crate::settings::Settings::load(Some(&file));
+        assert!(!again.builtin_file_dialog && again.file_dialog_chosen);
+        ui.set_builtin_file_dialog(true);
+        assert!(!ui.use_portal);
+        let again = crate::settings::Settings::load(Some(&file));
+        assert!(again.builtin_file_dialog && again.file_dialog_chosen);
+        std::fs::remove_dir_all(dir).ok();
     }
 }
 

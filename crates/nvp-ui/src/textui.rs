@@ -61,20 +61,79 @@ pub struct TextSession {
     custom_features: String,
 }
 
-/// The text, its styled parts and the caret, as one undo step keeps them.
-type Snapshot = (
-    String,
-    Vec<nvp_core::TextSpan>,
-    Vec<nvp_core::ParaFormat>,
-    usize,
-);
+/// Everything an undo step of the editing keeps: the whole text with its look (colour,
+/// outline, shadow, paragraphs ...), the frame of the layer being edited and the caret.
+#[derive(Clone)]
+struct Snapshot {
+    data: TextData,
+    layer: LayerId,
+    frame: nvp_core::FrameData,
+    at: usize,
+}
 
-/// What the last edit was, so a run of typed letters is one undo step.
+/// What the last edit was, so a run of typed letters is one undo step, and a drag or colour
+/// pick in the Text window or the options bar too.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LastOp {
     None,
     Typing,
     Deleting,
+    /// A control of the Text window or the options bar is still being dragged or picked.
+    Look,
+}
+
+/// How many undo steps an editing session keeps.
+const SESSION_UNDO_STEPS: usize = 200;
+
+impl TextSession {
+    fn snapshot(&self, at: usize) -> Snapshot {
+        Snapshot {
+            data: self.data.clone(),
+            layer: self.layer,
+            frame: self.frame.clone(),
+            at,
+        }
+    }
+
+    /// Keeps the state before a change as an undo step (the redo steps are dropped).
+    fn push_undo(&mut self, at: usize) {
+        let snap = self.snapshot(at);
+        self.undo.push(snap);
+        if self.undo.len() > SESSION_UNDO_STEPS {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn error_text(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub(crate) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Puts a kept state back; returns where the caret goes.
+    fn restore(&mut self, snap: Snapshot) -> usize {
+        self.data = snap.data;
+        // The frame belongs to the layer it was kept for (the caret may have moved on to
+        // another frame of a linked story since).
+        if snap.layer == self.layer {
+            self.frame = snap.frame;
+        }
+        self.last_op = LastOp::None;
+        snap.at
+    }
 }
 
 /// A change made with the keyboard while typing on the canvas.
@@ -196,26 +255,25 @@ impl Ui {
         Some((ids, frames, which))
     }
 
+    /// What drawing the text being edited needs, gathered on the UI thread so the drawing
+    /// itself can run anywhere.
+    fn session_render_input(&self, data: &TextData) -> Result<RenderInput, String> {
+        let (ids, frames, _) = self.session_chain().ok_or("No text is being edited")?;
+        Ok(RenderInput {
+            ids,
+            frames,
+            resolved: data.resolved(self.doc.styles()),
+            pad: nvp_text::padding(data),
+        })
+    }
+
     /// Draws the text being edited, once for every frame of its chain: (layer, picture, how far
     /// the text is from the picture's top-left corner).
-    fn render_session(&self, data: &TextData) -> Result<Vec<(LayerId, TiledImage, u32)>, String> {
+    fn render_session(&self, data: &TextData) -> Result<SessionPictures, String> {
         let Some(lib) = self.fonts.get() else {
             return Err("The fonts are still loading".into());
         };
-        let (ids, frames, _) = self.session_chain().ok_or("No text is being edited")?;
-        let refs: Vec<&nvp_core::FrameData> = frames.iter().collect();
-        let all = nvp_text::render_all(lib, &data.resolved(self.doc.styles()), &refs)
-            .map_err(|e| e.to_string())?;
-        let pad = nvp_text::padding(data);
-        Ok(ids
-            .into_iter()
-            .zip(all)
-            .map(|(id, r)| {
-                let mut img = TiledImage::new(r.width, r.height);
-                img.blit_rgba8(0, 0, r.width, r.height, &r.rgba);
-                (id, img, pad)
-            })
-            .collect())
+        render_input(lib, &self.session_render_input(data)?)
     }
 
     /// The text layer under canvas point `p`, topmost first.
@@ -248,6 +306,7 @@ impl Ui {
     /// double-click, the Text tool's press).
     pub fn edit_text_at(&mut self, id: LayerId, p: (f32, f32)) {
         self.begin_text(Some(id), p);
+        self.text_window_hidden = true;
         if self.text_session.as_ref().is_some_and(|s| s.layer == id) {
             self.text_place_caret(p, false);
         }
@@ -346,6 +405,7 @@ impl Ui {
             }
         };
         self.text_session = Some(session);
+        self.text_window_hidden = false;
         self.update_text(true);
         // The caret starts at the end.
         // (Not `text_move`: that would carry the session over to the last frame of a chain, and
@@ -568,34 +628,26 @@ impl Ui {
                         ..Default::default()
                     }
                 };
-                s.undo
-                    .push((text, s.data.spans.clone(), s.data.paras.clone(), focus));
-                s.redo.clear();
+                s.push_undo(focus);
                 s.last_op = LastOp::None;
                 s.data.apply_style(range, &change);
                 self.update_text(false);
                 return None;
             }
             EditOp::Undo => {
-                if let Some((t, spans, paras, at)) = s.undo.pop() {
-                    s.redo
-                        .push((text, s.data.spans.clone(), s.data.paras.clone(), focus));
-                    s.data.text = t;
-                    s.data.spans = spans;
-                    s.data.paras = paras;
-                    s.last_op = LastOp::None;
+                if let Some(snap) = s.undo.pop() {
+                    let now = s.snapshot(focus);
+                    s.redo.push(now);
+                    let at = s.restore(snap);
                     self.after_text_change(at);
                 }
                 return None;
             }
             EditOp::Redo => {
-                if let Some((t, spans, paras, at)) = s.redo.pop() {
-                    s.undo
-                        .push((text, s.data.spans.clone(), s.data.paras.clone(), focus));
-                    s.data.text = t;
-                    s.data.spans = spans;
-                    s.data.paras = paras;
-                    s.last_op = LastOp::None;
+                if let Some(snap) = s.redo.pop() {
+                    let now = s.snapshot(focus);
+                    s.undo.push(now);
+                    let at = s.restore(snap);
                     self.after_text_change(at);
                 }
                 return None;
@@ -610,15 +662,7 @@ impl Ui {
             let with: String = with.chars().take(room).collect();
             // A run of typed letters (or of Backspaces) is one undo step.
             if kind == LastOp::None || kind != s.last_op {
-                s.undo.push((
-                    text.clone(),
-                    s.data.spans.clone(),
-                    s.data.paras.clone(),
-                    focus,
-                ));
-                if s.undo.len() > 200 {
-                    s.undo.remove(0);
-                }
+                s.push_undo(focus);
             }
             s.redo.clear();
             s.last_op = kind;
@@ -653,13 +697,7 @@ impl Ui {
         let Some(s) = &mut self.text_session else {
             return;
         };
-        s.undo.push((
-            s.data.text.clone(),
-            s.data.spans.clone(),
-            s.data.paras.clone(),
-            at,
-        ));
-        s.redo.clear();
+        s.push_undo(at);
         s.last_op = LastOp::None;
         f(&mut s.data);
         self.update_text(false);
@@ -675,9 +713,119 @@ impl Ui {
         let (id, mut data) = (session.layer, session.data.clone());
         let frame = session.frame.clone();
         data.sanitize();
+        // A redraw still running in the background is for an older state.
+        self.text_redraw.forget_job();
+        let started = std::time::Instant::now();
+        let pictures = self.render_session(&data);
+        self.text_redraw.note_cost(started.elapsed());
+        self.apply_session_pictures(id, frame, data, pictures, first);
+    }
+
+    /// Redraws the text being edited after a change made with a control of the Text window or
+    /// the options bar. A text that takes long to draw (a big one with an outline and a shadow)
+    /// is drawn on a worker thread, so the control being dragged (the marker of the colour
+    /// picker, a slider) follows the pointer every frame; the canvas shows the newest state as
+    /// soon as it is drawn, and changes made meanwhile are drawn right after.
+    pub(crate) fn update_text_live(&mut self) {
+        if self.text_session.is_none() {
+            return;
+        }
+        if !self.text_redraw.in_background() || self.fonts.get().is_none() {
+            self.update_text(false);
+            return;
+        }
+        if self.text_redraw.job.is_some() {
+            self.text_redraw.pending = true;
+            return;
+        }
+        self.start_text_redraw();
+    }
+
+    /// Starts drawing the text being edited on a worker thread.
+    fn start_text_redraw(&mut self) {
+        let Some(session) = &self.text_session else {
+            return;
+        };
+        let (id, mut data) = (session.layer, session.data.clone());
+        let frame = session.frame.clone();
+        data.sanitize();
+        let Ok(input) = self.session_render_input(&data) else {
+            self.update_text(false);
+            return;
+        };
+        let fonts = self.fonts.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("text-redraw".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let out = match fonts.get() {
+                    Some(lib) => render_input(lib, &input),
+                    None => Err("The fonts are still loading".into()),
+                };
+                let _ = tx.send((out, started.elapsed()));
+            });
+        if spawned.is_err() {
+            self.update_text(false);
+            return;
+        }
+        self.text_redraw.generation += 1;
+        self.text_redraw.pending = false;
+        self.text_redraw.job = Some(TextJob {
+            rx,
+            generation: self.text_redraw.generation,
+            layer: id,
+            frame,
+            data,
+        });
+    }
+
+    /// Takes the picture of a background redraw when it is ready (called every frame).
+    /// Returns whether a redraw is still running.
+    pub(crate) fn poll_text_redraw(&mut self) -> bool {
+        let Some(job) = &self.text_redraw.job else {
+            return false;
+        };
+        let (pictures, cost) = match job.rx.try_recv() {
+            Ok(answer) => answer,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.text_redraw.job = None;
+                return false;
+            }
+        };
+        let Some(job) = self.text_redraw.job.take() else {
+            return false;
+        };
+        self.text_redraw.note_cost(cost);
+        let current = job.generation == self.text_redraw.generation
+            && self
+                .text_session
+                .as_ref()
+                .is_some_and(|s| s.layer == job.layer);
+        if current {
+            self.apply_session_pictures(job.layer, job.frame, job.data, pictures, false);
+        }
+        if self.text_redraw.pending && self.text_session.is_some() {
+            self.start_text_redraw();
+        } else {
+            self.text_redraw.pending = false;
+        }
+        self.text_redraw.job.is_some()
+    }
+
+    /// Puts freshly drawn pictures of the text being edited into its layers (not an undo step).
+    fn apply_session_pictures(
+        &mut self,
+        id: LayerId,
+        frame: nvp_core::FrameData,
+        data: TextData,
+        pictures: Result<SessionPictures, String>,
+        first: bool,
+    ) {
         // How much room the stored picture has around the text (the same for every frame).
         let old_pad = self.doc.text(id).map(nvp_text::padding);
-        match self.render_session(&data) {
+        match pictures {
             Ok(pictures) => {
                 let _ = self.doc.put_text_part(id, Some((frame, data.clone())));
                 let new_layer = first && session_is_new(&self.text_session);
@@ -721,6 +869,10 @@ impl Ui {
         let Some(open) = &self.text_session else {
             return;
         };
+        // A pick of the text colour ends with the editing.
+        self.eyedropper.text_pick = false;
+        // The pictures are drawn again below; a background redraw is no longer wanted.
+        self.text_redraw.forget_job();
         let mut data = open.data.clone();
         data.sanitize();
         let empty = data.text.trim().is_empty();
@@ -966,6 +1118,7 @@ impl Ui {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         };
         let (data, img) =
             Self::render_shape(&data, None).map_err(|e| format!("Cannot convert the text: {e}"))?;
@@ -1003,6 +1156,89 @@ impl Ui {
         if self.doc.vector(id).is_some() && self.rasterise_vector(id) {
             self.message = Some("The shape was turned into pixels so it can be painted on".into());
         }
+    }
+}
+
+/// The pictures of the text being edited: (layer, picture, how far the text is from the
+/// picture's top-left corner) for every frame of its chain.
+type SessionPictures = Vec<(LayerId, TiledImage, u32)>;
+
+/// Everything drawing the text being edited needs (owned, so a worker thread can draw it).
+struct RenderInput {
+    ids: Vec<LayerId>,
+    frames: Vec<nvp_core::FrameData>,
+    resolved: TextData,
+    pad: u32,
+}
+
+fn render_input(lib: &FontLibrary, input: &RenderInput) -> Result<SessionPictures, String> {
+    let refs: Vec<&nvp_core::FrameData> = input.frames.iter().collect();
+    let all = nvp_text::render_all(lib, &input.resolved, &refs).map_err(|e| e.to_string())?;
+    Ok(input
+        .ids
+        .iter()
+        .zip(all)
+        .map(|(&id, r)| {
+            let mut img = TiledImage::new(r.width, r.height);
+            img.blit_rgba8(0, 0, r.width, r.height, &r.rgba);
+            (id, img, input.pad)
+        })
+        .collect())
+}
+
+/// What a redraw on the worker thread answers: the pictures and how long they took.
+type RedrawAnswer = (Result<SessionPictures, String>, std::time::Duration);
+
+/// A redraw of the text being edited running on a worker thread.
+pub(crate) struct TextJob {
+    rx: std::sync::mpsc::Receiver<RedrawAnswer>,
+    generation: u64,
+    layer: LayerId,
+    frame: nvp_core::FrameData,
+    data: TextData,
+}
+
+/// Redraws of the text being edited while a control is dragged or a colour picked. Drawing a
+/// big text with an outline and a shadow can take longer than a frame; done on the UI thread
+/// it held every frame of the drag, so the colour picker's marker lagged behind the pointer.
+#[derive(Default)]
+pub(crate) struct TextRedraw {
+    /// How long a redraw took, smoothed.
+    cost: std::time::Duration,
+    /// Counts the states drawn; a background picture is only used for the newest one.
+    generation: u64,
+    pub(crate) job: Option<TextJob>,
+    /// A change came while the worker was drawing: draw again when it is done.
+    pub(crate) pending: bool,
+    /// Tests: always draw live changes in the background.
+    #[cfg(test)]
+    pub(crate) always_background: bool,
+}
+
+/// A redraw longer than this goes to the worker thread during a drag.
+const LIVE_REDRAW_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+
+impl TextRedraw {
+    fn note_cost(&mut self, took: std::time::Duration) {
+        self.cost = if self.cost.is_zero() {
+            took
+        } else {
+            (self.cost * 3 + took) / 4
+        };
+    }
+
+    fn in_background(&self) -> bool {
+        #[cfg(test)]
+        if self.always_background {
+            return true;
+        }
+        self.cost > LIVE_REDRAW_BUDGET
+    }
+
+    fn forget_job(&mut self) {
+        self.generation += 1;
+        self.job = None;
+        self.pending = false;
     }
 }
 
@@ -1074,11 +1310,18 @@ pub fn canvas_input(response: &egui::Response, ui: &egui::Ui, app: &mut Ui, xf: 
     if !response.clicked_by(egui::PointerButton::Primary) || app.text_layer_at(p).is_some() {
         return;
     }
+    // A plain click on the empty ground round the page finishes the text (keeping it) and
+    // gives the Move tool back, instead of starting a new text out there.
+    let plain = ui.input(|i| i.modifiers.is_none());
+    if plain && app.text_click_outside_page(p) {
+        return;
+    }
     if app.fonts.get().is_none() {
         app.message = Some("The fonts are still loading, try again in a moment".into());
         return;
     }
     app.begin_text(None, p);
+    app.text_window_hidden = true;
 }
 
 /// Selects the word (`what` = 1) or line (2) at canvas point `p` of the text being edited.
@@ -1122,6 +1365,14 @@ pub fn typing(ctx: &egui::Context, app: &mut Ui) {
                 modifiers,
                 ..
             } => {
+                // Esc first ends a pick of the text colour; the editing goes on.
+                if *pressed && *key == egui::Key::Escape && app.cancel_text_pick() {
+                    continue;
+                }
+                // In a meme, Tab goes to the next caption box (Shift+Tab to the one before).
+                if *pressed && *key == egui::Key::Tab && app.meme_tab(modifiers.shift) {
+                    continue;
+                }
                 let mapped = if *pressed {
                     key_op(*key, *modifiers)
                 } else {
@@ -1140,8 +1391,16 @@ pub fn typing(ctx: &egui::Context, app: &mut Ui) {
     }
     ctx.input_mut(|i| i.events = keep);
     for op in ops {
-        if let Some(text) = app.text_edit(op) {
-            ctx.copy_text(text);
+        // Undo and redo go through the program's own, which knows about changes still
+        // waiting and goes on to the history when the editing has nothing left to take back.
+        match op {
+            EditOp::Undo => app.undo(),
+            EditOp::Redo => app.redo(),
+            op => {
+                if let Some(text) = app.text_edit(op) {
+                    ctx.copy_text(text);
+                }
+            }
         }
         if app.text_session.is_none() {
             break;
@@ -1286,6 +1545,75 @@ pub(crate) fn text_colour(ui: &mut egui::Ui, c: &mut [u8; 4]) -> bool {
     crate::colorui::colour_row(ui, "Text colour", c).changed
 }
 
+/// The dropper button beside a text colour: lit while a pick runs (a second press ends it).
+/// Returns whether it was pressed.
+pub(crate) fn text_pick_button(ui: &mut egui::Ui, picking: bool) -> bool {
+    let tokens = crate::theme::tokens();
+    let tint = if picking { tokens.accent } else { tokens.text };
+    ui.add(
+        egui::Button::image(crate::icons::Icon::Eyedropper.image(16.0, tint))
+            .selected(picking)
+            .min_size(egui::Vec2::splat(crate::theme::CONTROL)),
+    )
+    .named("Pick the text colour from the picture")
+    .on_hover_text("Pick the text colour from the picture (Esc cancels)")
+    .clicked()
+}
+
+/// An alpha value (0..255) as a whole percentage.
+pub(crate) fn opacity_percent(alpha: u8) -> i32 {
+    (f32::from(alpha) / 255.0 * 100.0).round() as i32
+}
+
+/// A percentage (0..100) as an alpha value.
+pub(crate) fn alpha_of_percent(pct: i32) -> u8 {
+    (pct.clamp(0, 100) as f32 / 100.0 * 255.0).round() as u8
+}
+
+/// Gives the letters in `range` (or all of the text) the opacity `alpha`, each keeping its own
+/// red, green and blue: letters coloured by the layer, a style or their own colour alike.
+pub(crate) fn set_letter_alpha(
+    data: &mut TextData,
+    range: Option<std::ops::Range<usize>>,
+    alpha: u8,
+    sheet: &nvp_core::StyleSheet,
+) {
+    let whole = range.is_none();
+    let range = range.unwrap_or(0..data.text.len());
+    if whole {
+        data.color[3] = alpha;
+    }
+    let shown = data.resolved(sheet);
+    // The pieces of the range with one colour each: cut where a styled part starts or ends.
+    let mut cuts = vec![range.start, range.end];
+    for s in &shown.spans {
+        for at in [s.start, s.end] {
+            if at > range.start && at < range.end {
+                cuts.push(at);
+            }
+        }
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a >= b {
+            continue;
+        }
+        let c = shown.style_at(a).color.unwrap_or(shown.color);
+        if c[3] != alpha {
+            data.apply_style(
+                a..b,
+                &nvp_core::SpanStyle {
+                    color: Some([c[0], c[1], c[2], alpha]),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    data.sanitize();
+}
+
 impl Ui {
     /// The selected letters of the text being edited (none when only the caret shows).
     pub(crate) fn session_selection(&self) -> Option<std::ops::Range<usize>> {
@@ -1314,7 +1642,16 @@ impl Ui {
     pub(crate) fn set_text_colour(&mut self, c: [u8; 4]) {
         if self.text_session.is_some() {
             let range = self.session_selection();
+            let at = self
+                .edit_layout()
+                .zip(self.text_session.as_ref())
+                .map_or(0, |(lay, s)| lay.focus_index(s.sel));
             if let Some(s) = &mut self.text_session {
+                // One undo step of the editing per pick.
+                if s.last_op != LastOp::Look {
+                    s.push_undo(at);
+                    s.last_op = LastOp::Look;
+                }
                 match range {
                     Some(r) => s.data.apply_style(
                         r,
@@ -1326,7 +1663,7 @@ impl Ui {
                     None => colour_everywhere(&mut s.data, c, self.doc.styles()),
                 }
             }
-            self.update_text(false);
+            self.update_text_live();
             return;
         }
         let Some(id) = self.selected.filter(|&id| self.doc.text(id).is_some()) else {
@@ -1346,10 +1683,50 @@ impl Ui {
         self.text_colour_step = Some((id, self.history.len()));
     }
 
+    /// Whether canvas point `p` lies on the empty ground round the page: outside the canvas,
+    /// with no layer sticking out there.
+    pub(crate) fn outside_page_and_empty(&self, p: (f32, f32)) -> bool {
+        let (w, h) = self.doc.canvas_size();
+        let outside = !(p.0 >= 0.0 && p.1 >= 0.0 && p.0 < w as f32 && p.1 < h as f32);
+        outside
+            && crate::mover::pick_layer_in(&self.doc, p, self.isolated()).is_none()
+            && self.text_layer_at(p).is_none()
+    }
+
+    /// A plain click of the Text tool at canvas point `p`. On the empty ground round the page
+    /// it finishes the text being edited (its changes are kept, the Text window closes) and
+    /// the Move tool comes back; returns whether it did. Drawing tools never come here: a
+    /// click or stroke outside the page stays theirs.
+    pub(crate) fn text_click_outside_page(&mut self, p: (f32, f32)) -> bool {
+        if self.tool != crate::persona::Tool::Text || !self.outside_page_and_empty(p) {
+            return false;
+        }
+        self.finish_text(true);
+        self.eyedropper.text_pick = false;
+        self.back_to_move();
+        true
+    }
+
     /// Ends a text colour pick of the options bar: the next change is a new undo step.
     pub(crate) fn end_text_colour(&mut self) {
         self.text_colour_step = None;
+        if let Some(s) = &mut self.text_session
+            && s.last_op == LastOp::Look
+        {
+            s.last_op = LastOp::None;
+        }
     }
+}
+
+/// Whether no control of the Text window is being used: no button held, no text field being
+/// typed in, no popup (colour picker, font list) open. A change made after this is a new undo
+/// step of the editing. (A button that was clicked keeps the keyboard focus in egui, so "any
+/// focus" would never end the step after a checkbox.)
+fn look_idle(ctx: &egui::Context) -> bool {
+    !ctx.input(|i| i.pointer.any_down())
+        && !ctx.text_edit_focused()
+        && !egui::Popup::is_any_open(ctx)
+        && !crate::editmenu::is_open(ctx)
 }
 
 /// Where the style controls read the look: the start of the selection, else the first letter
@@ -1394,6 +1771,14 @@ pub(crate) fn options_colour(ui: &mut egui::Ui, app: &mut Ui) {
     let picked = crate::colorui::colour_row(ui, "Text colour", &mut c);
     if picked.changed {
         app.set_text_colour(c);
+    }
+    let picking = app.eyedropper.text_pick;
+    if text_pick_button(ui, picking) {
+        if picking {
+            app.cancel_text_pick();
+        } else {
+            app.start_text_pick();
+        }
     }
     if picked.finished || (!picked.changed && crate::colorui::colour_idle(ui.ctx())) {
         app.end_text_colour();
@@ -2175,6 +2560,9 @@ fn segments<T: Copy + PartialEq>(ui: &mut egui::Ui, value: &mut T, choices: &[(T
 /// canvas. It never holds the keyboard: typing, Esc and Ctrl+Enter still go to the text on the
 /// canvas (`typing`), and the program's shortcuts stay on.
 pub fn editor(ctx: &egui::Context, app: &mut Ui) {
+    if app.text_window_hidden {
+        return;
+    }
     let Some(mut session) = app.text_session.take() else {
         return;
     };
@@ -2189,38 +2577,39 @@ pub fn editor(ctx: &egui::Context, app: &mut Ui) {
     let linked = chain.len() > 1;
     let mut unlink = false;
     let mut field: Option<String> = None;
+    // A pick of the text colour from the picture (the dropper button), and a new opacity.
+    let picking = app.eyedropper.text_pick;
+    let mut start_pick = false;
+    let mut opacity: Option<u8> = None;
     let fonts = app.fonts.clone();
     // What the text looks like with its styles spelled out: the controls show that, and what the
     // user changes is put into the text itself.
     let resolved = session.data.resolved(app.doc.styles());
+    // The selection and the caret, from one layout of the text.
+    let (range, focus) = fonts
+        .get()
+        .and_then(|lib| {
+            let mut d = resolved.clone();
+            d.sanitize();
+            let lay = nvp_text::text_layout_in(lib, &d, Some(&session.frame))?;
+            Some((lay.range(session.sel), lay.focus_index(session.sel)))
+        })
+        .unwrap_or((0..0, 0));
     // With text selected the style controls change just that text; otherwise all of it.
-    let selected = fonts.get().and_then(|lib| {
-        let mut d = resolved.clone();
-        d.sanitize();
-        let r = nvp_text::text_layout_in(lib, &d, Some(&session.frame))?.range(session.sel);
-        (!r.is_empty()).then_some(r)
-    });
+    let selected = (!range.is_empty()).then(|| range.clone());
     let was = Look::of(
         &resolved,
         look_at(&resolved, selected.as_ref().map(|r| r.start)),
     );
     let mut look = was.clone();
     // The paragraphs the selection (or the caret) touches.
-    let para_range = fonts
-        .get()
-        .and_then(|lib| {
-            let mut d = resolved.clone();
-            d.sanitize();
-            let lay = nvp_text::text_layout_in(lib, &d, Some(&session.frame))?;
-            let r = lay.range(session.sel);
-            Some(if r.is_empty() {
-                let i = lay.focus_index(session.sel);
-                i..i
-            } else {
-                r
-            })
-        })
-        .unwrap_or(0..0);
+    let para_range = if range.is_empty() {
+        focus..focus
+    } else {
+        range
+    };
+    // The state before this frame's changes: the undo step of a change made here.
+    let before = session.snapshot(focus);
     let para_was = ParaLook::of(&resolved, resolved.paragraph_at(para_range.start));
     let mut para_look = para_was.clone();
     let mut para_reset = false;
@@ -2304,7 +2693,28 @@ pub fn editor(ctx: &egui::Context, app: &mut Ui) {
             row_label(ui, "Colour");
             ui.horizontal(|ui| {
                 changed |= text_colour(ui, &mut look.color);
+                start_pick |= text_pick_button(ui, picking);
             });
+            ui.end_row();
+
+            row_label(ui, "Opacity");
+            let mut pct = opacity_percent(look.color[3]);
+            if ui
+                .add(
+                    crate::slider::Slider::new(&mut pct, 0..=100)
+                        .suffix(" %")
+                        .field_width(70.0),
+                )
+                .named("Text opacity")
+                .on_hover_text(if selected.is_some() {
+                    "How see-through the selected letters are"
+                } else {
+                    "How see-through all of the text is"
+                })
+                .changed()
+            {
+                opacity = Some(alpha_of_percent(pct));
+            }
             ui.end_row();
 
             row_label(ui, "Align");
@@ -2643,7 +3053,11 @@ pub fn editor(ctx: &egui::Context, app: &mut Ui) {
         );
     });
     if look != was {
-        look.apply(&was, &mut session.data, selected, app.doc.styles());
+        look.apply(&was, &mut session.data, selected.clone(), app.doc.styles());
+        changed = true;
+    }
+    if let Some(a) = opacity {
+        set_letter_alpha(&mut session.data, selected.clone(), a, app.doc.styles());
         changed = true;
     }
     if para_look != para_was {
@@ -2654,10 +3068,24 @@ pub fn editor(ctx: &egui::Context, app: &mut Ui) {
         session.data.clear_para(para_range);
         changed = true;
     }
+    // One undo step of the editing per drag, colour pick or typed value: the state before it
+    // is kept when it starts, and the step ends once the controls are let go.
+    if changed {
+        if session.last_op != LastOp::Look {
+            session.undo.push(before);
+            if session.undo.len() > SESSION_UNDO_STEPS {
+                session.undo.remove(0);
+            }
+            session.last_op = LastOp::Look;
+        }
+        session.redo.clear();
+    } else if session.last_op == LastOp::Look && look_idle(ctx) {
+        session.last_op = LastOp::None;
+    }
     let layer = session.layer;
     app.text_session = Some(session);
     if changed {
-        app.update_text(false);
+        app.update_text_live();
     }
     if unlink {
         app.unlink_next_frame(layer);
@@ -2665,6 +3093,13 @@ pub fn editor(ctx: &egui::Context, app: &mut Ui) {
     }
     if let Some(f) = field {
         app.text_edit(EditOp::Insert(f));
+    }
+    if start_pick {
+        if picking {
+            app.cancel_text_pick();
+        } else {
+            app.start_text_pick();
+        }
     }
     if cancel {
         app.finish_text(false);
@@ -3066,6 +3501,7 @@ pub fn frame_input(response: &egui::Response, ui: &egui::Ui, app: &mut Ui, xf: X
                     let mut frame = nvp_core::FrameData::fixed(w, h);
                     frame.insets = [NEW_FRAME_INSET; 4];
                     app.begin_text_in(None, corner, frame);
+                    app.text_window_hidden = true;
                 }
             }
         }

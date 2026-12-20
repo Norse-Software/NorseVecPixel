@@ -15,13 +15,16 @@
 //! certified by a validator). `preflight` lists what stands in the way of a chosen setup.
 
 mod colour;
+mod docflight;
 mod draw;
 mod fonts;
+mod impose;
 mod page;
 mod pic;
 mod preflight;
 mod standard;
 
+pub use docflight::{DocIssue, FontLicence, IssueKind, UsedFont, document_preflight, used_fonts};
 pub use preflight::{Issue, Severity, preflight};
 
 use nvp_core::{Document, IccData};
@@ -112,6 +115,8 @@ pub struct PdfOptions {
     /// The CMYK profile to convert to (and to name as the output intent); `None` = the
     /// document's CMYK profile.
     pub output_profile: Option<IccData>,
+    /// Lay the pages out on printer sheets (spreads, 2-up, booklet) instead of one per page.
+    pub impose: Option<nvp_core::Imposition>,
 }
 
 impl Default for PdfOptions {
@@ -127,6 +132,7 @@ impl Default for PdfOptions {
             colour: PdfColour::Rgb,
             standard: PdfStandard::None,
             output_profile: None,
+            impose: None,
         }
     }
 }
@@ -203,6 +209,12 @@ pub(crate) struct Ctx<'a> {
     /// Set when transparency had to be left out where the standard forbids it (a safety net;
     /// the page planning should make it impossible).
     pub dropped_transparency: bool,
+    /// Where the pages of the document being written start in `page_ids` (merged files).
+    pub page_base: usize,
+    /// Write every page as a form XObject for the sheets of an imposed file.
+    pub form_mode: bool,
+    /// The forms made in form mode: object and size in points.
+    pub forms: Vec<(Ref, f32, f32)>,
 }
 
 impl Ctx<'_> {
@@ -258,8 +270,23 @@ pub(crate) fn build(
     fonts: &FontLibrary,
     opts: &PdfOptions,
 ) -> Result<(Vec<u8>, PdfReport, Vec<Issue>), PdfError> {
+    build_many(&[doc], fonts, opts)
+}
+
+/// One file from several documents: their pages follow each other (the first document's colour
+/// setup, title and standard apply to the whole file).
+pub(crate) fn build_many(
+    docs: &[&Document],
+    fonts: &FontLibrary,
+    opts: &PdfOptions,
+) -> Result<(Vec<u8>, PdfReport, Vec<Issue>), PdfError> {
+    let Some(&doc) = docs.first() else {
+        return Err(PdfError::Refused(vec!["There is nothing to write".into()]));
+    };
     let space = space_for(doc, opts).map_err(|e| PdfError::Refused(vec![e]))?;
-    let list = pages(doc);
+    let lists: Vec<Vec<nvp_core::Artboard>> = docs.iter().map(|d| pages(d)).collect();
+    let list: Vec<nvp_core::Artboard> = lists.iter().flatten().cloned().collect();
+    let imposing = opts.impose;
     let mut ctx = Ctx {
         pdf: Pdf::new(),
         refs: Refs(0),
@@ -273,15 +300,30 @@ pub(crate) fn build(
         spots: Vec::new(),
         page_ids: Vec::new(),
         dropped_transparency: false,
+        page_base: 0,
+        form_mode: imposing.is_some(),
+        forms: Vec::new(),
     };
     let catalog = ctx.refs.next();
     let tree = ctx.refs.next();
     let info = ctx.refs.next();
     ctx.page_ids = list.iter().map(|_| ctx.refs.next()).collect();
-    for (i, a) in list.iter().enumerate() {
-        page::write_page(&mut ctx, tree, i, a)?;
+    let mut base = 0;
+    for (k, l) in lists.iter().enumerate() {
+        ctx.doc = docs[k];
+        ctx.page_base = base;
+        for (i, a) in l.iter().enumerate() {
+            page::write_page(&mut ctx, tree, base + i, a)?;
+        }
+        base += l.len();
     }
-    let page_ids = ctx.page_ids.clone();
+    ctx.doc = doc;
+    let mut page_ids = ctx.page_ids.clone();
+    let mut sheet_count = None;
+    if let Some(imp) = imposing {
+        page_ids = impose::write_sheets(&mut ctx, tree, &imp);
+        sheet_count = Some(page_ids.len());
+    }
     ctx.pdf
         .pages(tree)
         .kids(page_ids.iter().copied())
@@ -290,7 +332,8 @@ pub(crate) fn build(
     fonts::write_all(&mut ctx);
 
     // Bookmarks.
-    let outline = (opts.bookmarks && !list.is_empty()).then(|| ctx.refs.next());
+    let outline =
+        (opts.bookmarks && !list.is_empty() && imposing.is_none()).then(|| ctx.refs.next());
     if let Some(root) = outline {
         let items: Vec<Ref> = list.iter().map(|_| ctx.refs.next()).collect();
         ctx.pdf
@@ -314,14 +357,22 @@ pub(crate) fn build(
     // Page labels: where the numbering starts anew, in its own style.
     let mut starts: Vec<(i32, Ref, nvp_core::NumStyle, u32)> = Vec::new();
     let mut at = 0;
-    for (i, a) in list.iter().enumerate() {
-        let (style, start) = match a.section {
-            Some(s) => (s.style, s.start),
-            None if i == 0 => (nvp_core::NumStyle::Arabic, 1),
-            None => continue,
-        };
-        starts.push((i as i32, ctx.refs.next(), style, start));
-        at += 1;
+    let mut label_base = 0;
+    for l in &lists {
+        for (i, a) in l.iter().enumerate() {
+            let (style, start) = match a.section {
+                Some(s) => (s.style, s.start),
+                None if i == 0 => (nvp_core::NumStyle::Arabic, 1),
+                None => continue,
+            };
+            starts.push(((label_base + i) as i32, ctx.refs.next(), style, start));
+            at += 1;
+        }
+        label_base += l.len();
+    }
+    if imposing.is_some() {
+        starts.clear();
+        at = 0;
     }
     if at == 0 {
         starts.push((0, ctx.refs.next(), nvp_core::NumStyle::Arabic, 1));
@@ -339,7 +390,7 @@ pub(crate) fn build(
         l.finish();
     }
     // The standard's parts: output intent, XMP metadata, file version and identifier.
-    let meta = standard::prepare(&mut ctx, list.len());
+    let meta = standard::prepare(&mut ctx, sheet_count.unwrap_or(list.len()));
     let mut cat = ctx.pdf.catalog(catalog);
     cat.pages(tree);
     {
@@ -349,7 +400,7 @@ pub(crate) fn build(
             nums.insert(*i, *id);
         }
     }
-    if doc.facing() {
+    if doc.facing() && imposing.is_none() {
         // The first page stands alone on the right, like a book.
         cat.page_layout(PageLayout::TwoPageRight);
     }
@@ -363,7 +414,7 @@ pub(crate) fn build(
     standard::info_entries(&mut di, &meta, opts);
     di.finish();
     let report = PdfReport {
-        pages: list.len(),
+        pages: sheet_count.unwrap_or(list.len()),
         notes: ctx.notes.clone(),
     };
     if ctx.dropped_transparency {
@@ -386,7 +437,28 @@ pub fn pdf_bytes(
     fonts: &FontLibrary,
     opts: &PdfOptions,
 ) -> Result<(Vec<u8>, PdfReport), PdfError> {
-    let static_issues = preflight::static_checks(doc, opts);
+    pdf_bytes_many(&[doc], fonts, opts)
+}
+
+/// One PDF file from several documents (a data merge: one document per record): their pages
+/// follow each other. Colour, standard, title and output profile come from the first document
+/// and `opts`. With `opts.impose` the pages of all documents go onto printer sheets together.
+pub fn pdf_bytes_many(
+    docs: &[&Document],
+    fonts: &FontLibrary,
+    opts: &PdfOptions,
+) -> Result<(Vec<u8>, PdfReport), PdfError> {
+    if docs.is_empty() {
+        return Err(PdfError::Refused(vec!["There is nothing to write".into()]));
+    }
+    let mut static_issues = Vec::new();
+    for d in docs {
+        for i in preflight::static_checks(d, opts) {
+            if !static_issues.contains(&i) {
+                static_issues.push(i);
+            }
+        }
+    }
     let errors: Vec<String> = static_issues
         .iter()
         .filter(|i| i.severity == Severity::Error)
@@ -395,7 +467,7 @@ pub fn pdf_bytes(
     if !errors.is_empty() {
         return Err(PdfError::Refused(errors));
     }
-    let (bytes, mut report, issues) = build(doc, fonts, opts)?;
+    let (bytes, mut report, issues) = build_many(docs, fonts, opts)?;
     let errors: Vec<String> = issues
         .iter()
         .filter(|i| i.severity == Severity::Error)

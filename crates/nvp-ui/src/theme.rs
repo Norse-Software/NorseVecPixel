@@ -72,6 +72,10 @@ pub struct Tokens {
     pub card_edge: Color32,
     /// The shadow of a floating card (black with an alpha; clear in high contrast).
     pub card_shadow: Color32,
+    /// The second hue the accent runs into (the "Aurora" gradient of the file dialog's folders
+    /// and of the ring round its chosen tile): turquoise in Frost, blue in Navy, violet in Rose;
+    /// the accent itself in high contrast, where everything is drawn flat.
+    pub aurora: Color32,
 }
 
 impl Tokens {
@@ -113,6 +117,7 @@ impl Tokens {
                 // the card's own navy) at 1.4:1; this edge holds 1.9:1 there.
                 card_edge: rgb(0x3D4D75),
                 card_shadow: Color32::from_black_alpha(90),
+                aurora: rgb(0x4F7BE6),
             },
             (Look::Navy, Mode::Light) => Tokens {
                 chrome: rgb(0xF6F3EC),
@@ -143,6 +148,7 @@ impl Tokens {
                 // the lower half of the ground.
                 card_edge: rgb(0xA89B80),
                 card_shadow: Color32::from_black_alpha(51),
+                aurora: rgb(0x2B4C9E),
             },
             (Look::Rose, Mode::Dark) => Tokens {
                 chrome: rgb(0x1B1219),
@@ -177,6 +183,7 @@ impl Tokens {
                 // edge holds 2:1 there.
                 card_edge: rgb(0x634558),
                 card_shadow: Color32::from_black_alpha(110),
+                aurora: rgb(0xA57CF0),
             },
             (Look::Rose, Mode::Light) => Tokens {
                 chrome: rgb(0xFBF1F6),
@@ -209,6 +216,7 @@ impl Tokens {
                 // edge.
                 card_edge: rgb(0xAE8C9A),
                 card_shadow: Color32::from_black_alpha(51),
+                aurora: rgb(0x6B3FB0),
             },
             (_, mode) => Tokens::frost(mode),
         }
@@ -245,6 +253,7 @@ impl Tokens {
                 // left a card hard to tell from the canvas.
                 card_edge: rgb(0x434B5E),
                 card_shadow: Color32::from_black_alpha(160),
+                aurora: rgb(0x3FB6C8),
             },
             Mode::Light => Tokens {
                 chrome: rgb(0xF1F5F9),
@@ -273,6 +282,7 @@ impl Tokens {
                 accent_2: rgb(0x1E6B3A),
                 card_edge: rgb(0xC9D3DF),
                 card_shadow: Color32::from_black_alpha(26),
+                aurora: rgb(0x1E7F95),
             },
             Mode::HighContrast => Tokens {
                 chrome: Color32::BLACK,
@@ -301,6 +311,7 @@ impl Tokens {
                 accent_2: rgb(0x7EE095),
                 card_edge: Color32::WHITE,
                 card_shadow: Color32::TRANSPARENT,
+                aurora: rgb(0x7EE095),
             },
         }
     }
@@ -467,11 +478,51 @@ pub enum Mode {
     HighContrast,
 }
 
-static MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// One byte of the current look. The program has one value for every thread; test builds keep
+/// one per thread, because tests run side by side and each applies its own look.
+#[cfg(not(test))]
+struct LookCell(std::sync::atomic::AtomicU8);
+
+#[cfg(not(test))]
+impl LookCell {
+    const fn new(_slot: usize) -> LookCell {
+        LookCell(std::sync::atomic::AtomicU8::new(0))
+    }
+    fn get(&self) -> u8 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn set(&self, v: u8) {
+        self.0.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The test version: the number of this value's place in the thread's own copy.
+#[cfg(test)]
+struct LookCell(usize);
+
+#[cfg(test)]
+impl LookCell {
+    const fn new(slot: usize) -> LookCell {
+        LookCell(slot)
+    }
+    fn get(&self) -> u8 {
+        THREAD_LOOK.with(|v| v[self.0].get())
+    }
+    fn set(&self, value: u8) {
+        THREAD_LOOK.with(|v| v[self.0].set(value));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static THREAD_LOOK: [std::cell::Cell<u8>; 2] = Default::default();
+}
+
+static MODE: LookCell = LookCell::new(0);
 
 /// The look in use (set by `apply`), for the places that paint with their own colours.
 pub fn mode() -> Mode {
-    match MODE.load(std::sync::atomic::Ordering::Relaxed) {
+    match MODE.get() {
         1 => Mode::Light,
         2 => Mode::HighContrast,
         _ => Mode::Dark,
@@ -529,11 +580,11 @@ impl Look {
     }
 }
 
-static PACK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static PACK: LookCell = LookCell::new(1);
 
 /// The colour pack in use (set by `apply_look`).
 pub fn look() -> Look {
-    match PACK.load(std::sync::atomic::Ordering::Relaxed) {
+    match PACK.get() {
         1 => Look::Navy,
         2 => Look::Rose,
         _ => Look::Frost,
@@ -637,22 +688,16 @@ pub fn apply(ctx: &Context, look: Mode) -> bool {
 /// the interface font was only just handed to egui (it is in from the next pass): headings use
 /// the plain weight until then and the caller should apply again next frame.
 pub fn apply_look(ctx: &Context, pack: Look, look: Mode) -> bool {
-    PACK.store(
-        match pack {
-            Look::Frost => 0,
-            Look::Navy => 1,
-            Look::Rose => 2,
-        },
-        std::sync::atomic::Ordering::Relaxed,
-    );
-    MODE.store(
-        match look {
-            Mode::Dark => 0,
-            Mode::Light => 1,
-            Mode::HighContrast => 2,
-        },
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    PACK.set(match pack {
+        Look::Frost => 0,
+        Look::Navy => 1,
+        Look::Rose => 2,
+    });
+    MODE.set(match look {
+        Mode::Dark => 0,
+        Mode::Light => 1,
+        Mode::HighContrast => 2,
+    });
     crate::uifont::install(ctx);
     // One fixed egui theme; the look is made here.
     ctx.set_theme(egui::ThemePreference::Dark);
@@ -1789,7 +1834,7 @@ pub(crate) fn primary_gradient(t: &Tokens, state: PrimaryState) -> (Color32, Col
 const PRESS_DARKEN: f32 = 0.15;
 
 /// `a` moved towards `b` by `k` (0..1), per channel.
-fn mix(a: Color32, b: Color32, k: f32) -> Color32 {
+pub(crate) fn mix(a: Color32, b: Color32, k: f32) -> Color32 {
     let l = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * k).round() as u8;
     Color32::from_rgba_premultiplied(
         l(a.r(), b.r()),

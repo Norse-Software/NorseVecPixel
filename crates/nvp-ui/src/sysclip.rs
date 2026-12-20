@@ -16,6 +16,15 @@
 //! and then pastes the layers, not the picture. The bytes that come in are decoded by the normal
 //! file readers under `guardio` isolation.
 //!
+//! VECTOR. A clipboard tool offers ONE type per call (`wl-copy` and `xclip -i` take one `--type`,
+//! checked against `wl-copy --help`), so a Copy cannot offer SVG and PNG together. When only shape,
+//! text and table layers (and groups of them) are selected and the setting `clipboard_vector` is on
+//! (Edit > Copy vector layers as SVG, on by default), the copy is `image/svg+xml`, written by the
+//! SVG writer for those layers alone, so other vector programs paste editable vectors; anything
+//! else, or the setting off, copies a PNG. A paste takes `image/svg+xml` (editable shapes through
+//! the shape import), a picture, or a web page (`text/html`) that holds an inline `<svg>` or an
+//! `<img src="data:...">`; file lists with SVG files already place shapes.
+//!
 //! Agents never read the user's clipboard: there is no registry command for any of this.
 
 use std::io::{Read, Write};
@@ -34,8 +43,15 @@ pub const MAX_BYTES: usize = 256 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// Copies of pictures above this many pixels are not offered (the layers still copy).
 const MAX_COPY_PIXELS: u64 = 100_000_000;
+/// The vector type: pasted as editable shapes, offered for copies of vector layers.
+pub const SVG_TYPE: &str = "image/svg+xml";
+/// The web page type, read only for a picture inside it (never when a picture type is offered).
+const HTML_TYPE: &str = "text/html";
+/// Web pages bigger than this are not searched for a picture.
+const MAX_HTML: usize = 64 * 1024 * 1024;
 /// Picture formats, most wanted first.
-pub const PICTURE_TYPES: [&str; 7] = [
+pub const PICTURE_TYPES: [&str; 8] = [
+    SVG_TYPE,
     "image/png",
     "image/jpeg",
     "image/webp",
@@ -78,6 +94,8 @@ impl ClipBackend for NoClipboard {
 /// The command line tools of the running desktop.
 pub struct ToolClipboard {
     kind: Tool,
+    /// Where to find the tools instead of `PATH` (tests with fake tools only).
+    dir: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -98,11 +116,25 @@ impl ToolClipboard {
         if wayland && have("wl-paste") && have("wl-copy") {
             Some(Self {
                 kind: Tool::Wayland,
+                dir: None,
             })
         } else if x11 && have("xclip") {
-            Some(Self { kind: Tool::X11 })
+            Some(Self {
+                kind: Tool::X11,
+                dir: None,
+            })
         } else {
             None
+        }
+    }
+}
+
+impl ToolClipboard {
+    /// The program to start for a tool name.
+    fn prog(&self, name: &str) -> String {
+        match &self.dir {
+            Some(d) => d.join(name).display().to_string(),
+            None => name.to_string(),
         }
     }
 }
@@ -114,9 +146,9 @@ impl ClipBackend for ToolClipboard {
 
     fn types(&self) -> Result<Vec<String>, String> {
         let out = match self.kind {
-            Tool::Wayland => run("wl-paste", &["--list-types"], None, 64 * 1024)?,
+            Tool::Wayland => run(&self.prog("wl-paste"), &["--list-types"], None, 64 * 1024)?,
             Tool::X11 => run(
-                "xclip",
+                &self.prog("xclip"),
                 &["-selection", "clipboard", "-t", "TARGETS", "-o"],
                 None,
                 64 * 1024,
@@ -135,13 +167,13 @@ impl ClipBackend for ToolClipboard {
         }
         match self.kind {
             Tool::Wayland => run(
-                "wl-paste",
+                &self.prog("wl-paste"),
                 &["--no-newline", "--type", mime],
                 None,
                 MAX_BYTES,
             ),
             Tool::X11 => run(
-                "xclip",
+                &self.prog("xclip"),
                 &["-selection", "clipboard", "-t", mime, "-o"],
                 None,
                 MAX_BYTES,
@@ -150,14 +182,16 @@ impl ClipBackend for ToolClipboard {
     }
 
     fn write_image(&self, mime: &str, bytes: &[u8]) -> Result<(), String> {
-        if mime != "image/png" {
-            return Err("only PNG is offered".into());
+        if mime != "image/png" && mime != SVG_TYPE {
+            return Err("only PNG and SVG are offered".into());
         }
         match self.kind {
-            Tool::Wayland => run("wl-copy", &["--type", mime], Some(bytes), 1024).map(|_| ()),
+            Tool::Wayland => {
+                run(&self.prog("wl-copy"), &["--type", mime], Some(bytes), 1024).map(|_| ())
+            }
             // xclip stays in the background to serve the data; its output is closed below.
             Tool::X11 => run(
-                "xclip",
+                &self.prog("xclip"),
                 &["-selection", "clipboard", "-t", mime, "-i"],
                 Some(bytes),
                 1024,
@@ -255,6 +289,7 @@ pub fn extension_of(mime: &str) -> &'static str {
         "image/jpeg" => "jpg",
         "image/webp" => "webp",
         "image/tiff" => "tif",
+        SVG_TYPE => "svg",
         _ => "bmp",
     }
 }
@@ -276,6 +311,8 @@ pub enum Fetched {
     Picture {
         mime: String,
         bytes: Vec<u8>,
+        /// Found inside a web page (`text/html`) rather than offered as a picture.
+        from_html: bool,
     },
     /// Picture files copied in a file manager (already checked: regular files of a placeable type).
     Files(Vec<std::path::PathBuf>),
@@ -318,6 +355,7 @@ fn percent_decode(s: &str) -> Option<Vec<u8>> {
 fn readable(mime: &str) -> bool {
     !mime.contains(char::is_whitespace)
         && (mime.starts_with("image/")
+            || mime.eq_ignore_ascii_case(HTML_TYPE)
             || FILE_LIST_TYPES.iter().any(|k| k.eq_ignore_ascii_case(mime)))
 }
 
@@ -355,6 +393,136 @@ pub fn picture_files_of(list: &str) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+/// Whether `bytes` look like an SVG drawing: an `<svg` tag early in the text.
+pub fn looks_like_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(64 * 1024)];
+    String::from_utf8_lossy(head)
+        .to_ascii_lowercase()
+        .contains("<svg")
+}
+
+/// The picture inside a web page copied from a browser: the first inline `<svg>...</svg>` or
+/// `<img src="data:image/...">` (base64 or percent-encoded), whichever comes first. Returns the
+/// MIME type and the bytes; `None` when there is none, it is not a type the program reads, or it
+/// is too big. Nothing in the page is run or followed, and a link to an address is never fetched.
+pub fn html_picture(html: &[u8]) -> Option<(String, Vec<u8>)> {
+    if html.len() > MAX_HTML {
+        return None;
+    }
+    let text = String::from_utf8_lossy(html);
+    let lower = text.to_ascii_lowercase();
+    let svg_at = lower.find("<svg").filter(|&i| {
+        // `<svg` must be a whole tag name.
+        lower[i + 4..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || c == '>' || c == '/')
+    });
+    let mut from = 0;
+    let mut img_found = None;
+    while let Some(rel) = lower[from..].find("<img") {
+        let start = from + rel;
+        from = start + 4;
+        let end = lower[start..].find('>').map_or(lower.len(), |e| start + e);
+        if let Some(p) = data_picture(&text[start..end]) {
+            img_found = Some((start, p));
+            break;
+        }
+    }
+    match (svg_at, img_found) {
+        (Some(s), img) if img.as_ref().is_none_or(|(i, _)| s < *i) => {
+            let end = lower[s..].rfind("</svg>").map(|e| s + e + 6)?;
+            let mut svg = text[s..end].to_string();
+            if !svg.contains("xmlns=") {
+                svg.insert_str(4, " xmlns=\"http://www.w3.org/2000/svg\"");
+            }
+            Some((SVG_TYPE.to_string(), svg.into_bytes()))
+        }
+        (_, Some((_, p))) => Some(p),
+        _ => None,
+    }
+}
+
+/// The picture of an `src="data:..."` attribute inside one tag.
+fn data_picture(tag: &str) -> Option<(String, Vec<u8>)> {
+    let lower = tag.to_ascii_lowercase();
+    let at = lower.find("src=")? + 4;
+    let rest = &tag[at..];
+    let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let body = &rest[1..];
+    let value = &body[..body.find(quote)?];
+    let value = value.trim();
+    if !value.get(..11)?.eq_ignore_ascii_case("data:image/") {
+        return None;
+    }
+    let (head, data) = value[5..].split_once(',')?;
+    let mut parts = head.split(';');
+    let mime = parts.next()?.to_ascii_lowercase();
+    let base64 = parts.any(|p| p.eq_ignore_ascii_case("base64"));
+    if !PICTURE_TYPES.contains(&mime.as_str()) {
+        return None;
+    }
+    let bytes = if base64 {
+        nvp_core::base64::decode(data)?
+    } else {
+        percent_decode(data)?
+    };
+    (!bytes.is_empty() && bytes.len() <= MAX_BYTES).then_some((mime, bytes))
+}
+
+/// The SVG text of `ids` (shape, text and table layers and groups of only those), made by the SVG
+/// writer from a copy of the document in which nothing else shows; `None` when something else
+/// is selected, nothing is, or the layers draw nothing.
+pub fn svg_of_layers(
+    doc: &nvp_core::Document,
+    ids: &[nvp_core::LayerId],
+    fonts: Option<&nvp_text::FontLibrary>,
+) -> Option<String> {
+    use nvp_core::LayerKind;
+    fn vector_only(doc: &nvp_core::Document, id: nvp_core::LayerId) -> bool {
+        let Some(l) = doc.layer(id) else { return false };
+        match l.kind {
+            LayerKind::Group => {
+                !l.children.is_empty() && l.children.iter().all(|c| vector_only(doc, *c))
+            }
+            _ => doc.vector(id).is_some() || doc.text(id).is_some() || doc.table(id).is_some(),
+        }
+    }
+    fn mark(doc: &nvp_core::Document, id: nvp_core::LayerId, keep: &mut Vec<nvp_core::LayerId>) {
+        keep.push(id);
+        if let Some(l) = doc.layer(id) {
+            for c in &l.children {
+                mark(doc, *c, keep);
+            }
+        }
+    }
+    if ids.is_empty() || !ids.iter().all(|id| vector_only(doc, *id)) {
+        return None;
+    }
+    // Everything the chosen layers sit in must show, so their groups are kept visible.
+    let mut keep = Vec::new();
+    for id in ids {
+        mark(doc, *id, &mut keep);
+        let mut up = doc.layer(*id).and_then(|l| l.parent);
+        while let Some(p) = up {
+            keep.push(p);
+            up = doc.layer(p).and_then(|l| l.parent);
+        }
+    }
+    let mut shown = doc.clone();
+    for id in doc.walk() {
+        if let Some(l) = shown.layer_mut(id) {
+            l.visible = keep.contains(&id);
+        }
+    }
+    let (svg, _notes) =
+        nvp_io::svg_shapes::to_svg_fonts(&shown, &nvp_io::svg_shapes::SvgOptions::default(), fonts);
+    let draws = ["<path", "<text", "<image", "<rect", "<circle", "<ellipse"]
+        .iter()
+        .any(|t| svg.contains(t));
+    (draws && svg.len() <= MAX_BYTES).then_some(svg)
 }
 
 /// A clipboard read in progress (it runs on a thread; the window keeps drawing).
@@ -465,6 +633,26 @@ impl Ui {
         true
     }
 
+    /// Offers copied vector layers as SVG text. Returns true when the clipboard now holds it.
+    pub(crate) fn offer_svg(&mut self, svg: Option<String>) -> bool {
+        if !self.clip_backend.available() {
+            return false;
+        }
+        let Some(svg) = svg else { return false };
+        if svg.len() > MAX_BYTES
+            || self
+                .clip_backend
+                .write_image(SVG_TYPE, svg.as_bytes())
+                .is_err()
+        {
+            return false;
+        }
+        let hash = hash_bytes(svg.as_bytes());
+        self.clip_image_hash = Some(hash);
+        self.write_hash_file(hash);
+        true
+    }
+
     fn hash_file() -> Option<std::path::PathBuf> {
         crate::clipboardui::clip_file().map(|f| f.with_file_name("clipboard.hash"))
     }
@@ -537,11 +725,24 @@ impl Ui {
                             }
                         }
                     }
+                    // A web page with a picture inside (copied from a browser)?
+                    if t.iter().any(|o| o.eq_ignore_ascii_case(HTML_TYPE))
+                        && let Ok(html) = backend.read(HTML_TYPE)
+                        && let Some((mime, bytes)) = html_picture(&html)
+                    {
+                        return Ok(Fetched::Picture {
+                            mime,
+                            bytes,
+                            from_html: true,
+                        });
+                    }
                     Ok(Fetched::Nothing)
                 }
-                Some(mime) => backend
-                    .read(&mime)
-                    .map(|bytes| Fetched::Picture { mime, bytes }),
+                Some(mime) => backend.read(&mime).map(|bytes| Fetched::Picture {
+                    mime,
+                    bytes,
+                    from_html: false,
+                }),
             });
             let _ = tx.send(got);
         });
@@ -567,11 +768,18 @@ impl Ui {
         let new_document = job.new_document;
         self.clip_job = None;
         match done {
-            Ok(Fetched::Picture { mime, bytes }) => {
+            Ok(Fetched::Picture {
+                mime,
+                bytes,
+                from_html,
+            }) => {
                 if !new_document && self.is_own_picture(&bytes) {
                     self.paste_layers();
                 } else {
                     self.paste_picture(&mime, &bytes, new_document);
+                    if from_html && let Some(m) = self.message.take() {
+                        self.message = Some(format!("{m} (found in a web page)"));
+                    }
                 }
             }
             Ok(Fetched::Files(files)) => self.paste_files(&files, new_document),
@@ -606,24 +814,19 @@ impl Ui {
             }
             return;
         }
-        let (mut placed, mut last) = (0, None);
-        for f in files {
-            match self.place_file(f) {
-                Ok(_) => placed += 1,
-                Err(why) => last = Some(format!("{}: {why}", f.display())),
-            }
-        }
-        self.message = Some(match (placed, last) {
-            (0, Some(why)) => format!("The file could not be pasted: {why}"),
-            (n, None) => format!("Pasted {n} file(s)"),
-            (n, Some(why)) => format!("Pasted {n} file(s); failed: {why}"),
-        });
+        // In the background when the window runs (`placement.rs`): one undo step per file, in
+        // order; the job says how it went.
+        self.place_files(files.to_vec(), false, true);
     }
 
     /// Makes the picture a layer "Pasted image", or a new document.
     pub(crate) fn paste_picture(&mut self, mime: &str, bytes: &[u8], new_document: bool) {
         if bytes.is_empty() || bytes.len() > MAX_BYTES {
             self.message = Some("The clipboard picture is empty or too big".into());
+            return;
+        }
+        if mime == SVG_TYPE && !looks_like_svg(bytes) {
+            self.message = Some("The clipboard holds SVG data that is not a drawing".into());
             return;
         }
         if self.text_session.is_some() {
@@ -646,10 +849,18 @@ impl Ui {
                 if new_document {
                     self.open_pasted(&file)
                 } else {
-                    // place_file names the temporary file; say "image" instead.
+                    // place_file names the temporary file; say what came in instead.
                     self.place_file(&file).map(|m| {
-                        m.replacen("Placed ", "Pasted ", 1)
-                            .replace(&file.display().to_string(), "image")
+                        let name = file.display().to_string();
+                        if mime == SVG_TYPE && m.ends_with("as shapes") {
+                            "Pasted SVG as editable shapes".to_string()
+                        } else if mime == SVG_TYPE {
+                            m.replacen("Placed ", "Pasted SVG ", 1).replace(&name, "")
+                        } else {
+                            let kind = extension_of(mime).to_uppercase();
+                            m.replacen("Placed ", "Pasted ", 1)
+                                .replace(&name, &format!("{kind} picture as a layer"))
+                        }
                     })
                 }
             });
@@ -662,6 +873,11 @@ impl Ui {
 
     fn open_pasted(&mut self, file: &std::path::Path) -> Result<String, String> {
         use crate::isolate::Picture;
+        if file.extension().is_some_and(|e| e == "svg") {
+            // Opened like File > Open: editable shapes, a picture when the shapes are refused.
+            self.open_any(file)?;
+            return Ok("Pasted SVG as a new document".into());
+        }
         match crate::guardio::read_picture(file, crate::app::MAX_PICTURE_SIDE, false)? {
             Picture::Deep(deep) => self.open_image16(deep),
             Picture::Plain(img) => self.open_image(img),
@@ -822,7 +1038,8 @@ pub(crate) mod tests {
         assert!(readable("text/uri-list"));
         assert!(readable("x-special/gnome-copied-files"));
         assert!(!readable("text/plain"));
-        assert!(!readable("text/html"));
+        // A web page is read only to find a picture inside it.
+        assert!(readable("text/html"));
         assert!(!readable("image/png --help"));
     }
 
@@ -839,6 +1056,12 @@ pub(crate) mod tests {
         );
         assert_eq!(pick_type(&t(&["text/plain", "text/html"])), None);
         assert_eq!(extension_of("image/x-ms-bmp"), "bmp");
+        // An editable drawing beats its picture.
+        assert_eq!(
+            pick_type(&t(&["image/png", "image/svg+xml"])).as_deref(),
+            Some(SVG_TYPE)
+        );
+        assert_eq!(extension_of(SVG_TYPE), "svg");
     }
 
     #[test]
@@ -1009,6 +1232,282 @@ pub(crate) mod tests {
             before + 1,
             "falls back to the layer clip"
         );
+    }
+
+    const RECT_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"30\" \
+        viewBox=\"0 0 40 30\"><rect x=\"4\" y=\"3\" width=\"20\" height=\"12\" fill=\"#ff0000\"/>\
+        <circle cx=\"30\" cy=\"20\" r=\"6\" fill=\"#0000ff\"/></svg>";
+
+    fn shape_count(ui: &Ui) -> usize {
+        ui.doc
+            .walk()
+            .into_iter()
+            .filter(|id| ui.doc.vector(*id).is_some())
+            .count()
+    }
+
+    #[test]
+    fn an_svg_on_the_clipboard_becomes_editable_shapes() {
+        let mut ui = ui_with(Fake::with(SVG_TYPE, RECT_SVG.as_bytes().to_vec()));
+        let before = shape_count(&ui);
+        ui.paste_from_clipboard();
+        wait(&mut ui);
+        assert_eq!(shape_count(&ui), before + 2, "{:?}", ui.message);
+        assert_eq!(ui.message.as_deref(), Some("Pasted SVG as editable shapes"));
+        ui.undo();
+        assert_eq!(shape_count(&ui), before, "one undo step");
+        // As a new document too.
+        let mut ui = ui_with(Fake::with(SVG_TYPE, RECT_SVG.as_bytes().to_vec()));
+        let tabs = ui.docs.len();
+        ui.paste_as_new_document();
+        wait(&mut ui);
+        assert_eq!(ui.docs.len(), tabs + 1);
+        assert_eq!(shape_count(&ui), 2, "{:?}", ui.message);
+    }
+
+    #[test]
+    fn a_list_of_svg_files_places_shapes_too() {
+        let dir = std::env::temp_dir().join(format!("nvp-clipsvg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("icon.svg"), RECT_SVG).unwrap();
+        let list = format!("file://{}/icon.svg\n", dir.display());
+        let mut ui = ui_with(Fake::with("text/uri-list", list.into_bytes()));
+        let before = shape_count(&ui);
+        ui.paste_from_clipboard();
+        wait(&mut ui);
+        assert_eq!(shape_count(&ui), before + 2, "{:?}", ui.message);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_web_page_with_a_picture_inside_is_pasted() {
+        let b64 = nvp_core::base64::encode(&png(5, 4, [10, 200, 30, 255]));
+        let page = format!(
+            "<html><body><p>hi</p><IMG alt=\"x\" src=\"data:image/png;base64,{b64}\"></body></html>"
+        );
+        let mut ui = ui_with(Fake::with("text/html", page.into_bytes()));
+        let before = ui.doc.walk().len();
+        ui.paste_from_clipboard();
+        wait(&mut ui);
+        assert_eq!(ui.doc.walk().len(), before + 1, "{:?}", ui.message);
+        let id = ui.selected.unwrap();
+        assert_eq!(ui.doc.pixels(id).unwrap().pixel(0, 0), [10, 200, 30, 255]);
+        assert!(
+            ui.message
+                .as_deref()
+                .unwrap()
+                .contains("found in a web page")
+        );
+        // An inline <svg> (no namespace written, as browsers do) becomes shapes.
+        let page = "<meta charset=utf-8><div><svg width=\"20\" height=\"20\"><rect width=\"10\" \
+                    height=\"10\" fill=\"red\"/></svg></div>";
+        let mut ui = ui_with(Fake::with("text/html", page.as_bytes().to_vec()));
+        let before = shape_count(&ui);
+        ui.paste_from_clipboard();
+        wait(&mut ui);
+        assert_eq!(shape_count(&ui), before + 1, "{:?}", ui.message);
+        // A percent-encoded SVG in an <img> works as well.
+        let enc = "%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2210%22%20height%3D%2210%22%3E%3Crect%20width%3D%225%22%20height%3D%225%22%2F%3E%3C%2Fsvg%3E";
+        let got = html_picture(format!("<img src='data:image/svg+xml,{enc}'>").as_bytes());
+        assert_eq!(got.as_ref().map(|g| g.0.as_str()), Some(SVG_TYPE));
+    }
+
+    #[test]
+    fn hostile_web_pages_and_svg_data_are_refused_without_harm() {
+        // Pages with nothing usable.
+        for page in [
+            "<img src=\"https://example.org/a.png\">",
+            "<img src=\"data:image/png;base64,@@@@\">",
+            "<img src=\"data:image/png;base64,\">",
+            "<img src=\"data:text/html;base64,PGI+\">",
+            "<img src=\"data:image/png;base64",
+            "<img src=",
+            "<svgx><b>",
+            "<svg",
+            "<img src=\"data:image/png,%zz\">",
+            "",
+        ] {
+            assert!(html_picture(page.as_bytes()).is_none(), "{page}");
+        }
+        // Binary junk and deep nesting do not panic.
+        let junk: Vec<u8> = (0..70_000u32).map(|i| (i * 31 % 251) as u8).collect();
+        let _ = html_picture(&junk);
+        let deep = "<div>".repeat(200_000) + "<svg></svg>";
+        let _ = html_picture(deep.as_bytes());
+        // Too big a page is not searched.
+        assert!(html_picture(&vec![b'a'; MAX_HTML + 1]).is_none());
+
+        // Hostile SVG data: not a drawing, a use bomb, absurd numbers, broken XML.
+        let bomb = {
+            let mut s = String::from(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"10\" height=\"10\"><defs>",
+            );
+            s.push_str("<g id=\"l0\"><rect width=\"1\" height=\"1\"/></g>");
+            for i in 1..40 {
+                s.push_str(&format!(
+                    "<g id=\"l{i}\"><use xlink:href=\"#l{}\"/><use xlink:href=\"#l{}\"/></g>",
+                    i - 1,
+                    i - 1
+                ));
+            }
+            s.push_str("</defs><use xlink:href=\"#l39\"/></svg>");
+            s
+        };
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("not svg", b"<html>no drawing here</html>".to_vec()),
+            ("bomb", bomb.into_bytes()),
+            (
+                "numbers",
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1e300\" height=\"1e300\"><path d=\"M0 0 A1e38 1e38 0 1 1 5 5\"/></svg>".to_vec(),
+            ),
+            (
+                "broken",
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect".to_vec(),
+            ),
+        ];
+        for (name, bytes) in cases {
+            let mut ui = ui_with(Fake::with(SVG_TYPE, bytes));
+            let layers = ui.doc.walk().len();
+            ui.paste_from_clipboard();
+            wait(&mut ui);
+            // Either refused with a message and nothing added, or (a drawing the importer can
+            // shrug off) added without harm; never a panic or a hang.
+            let msg = ui.message.clone().unwrap_or_default();
+            if ui.doc.walk().len() == layers {
+                assert!(
+                    msg.contains("not be pasted") || msg.contains("not a drawing"),
+                    "{name}: {msg}"
+                );
+            }
+        }
+        // A huge paste is refused before anything is written.
+        let mut ui = Ui::demo();
+        let before = ui.doc.walk().len();
+        ui.paste_picture(SVG_TYPE, &vec![b' '; MAX_BYTES + 1], false);
+        assert_eq!(ui.doc.walk().len(), before);
+        assert!(ui.message.as_deref().unwrap().contains("too big"));
+    }
+
+    fn vector_ui(fake: Arc<Fake>) -> Ui {
+        let mut ui = ui_with(fake);
+        ui.doc = nvp_core::Document::new(64, 64, 72.0);
+        ui.add_shape("Box", vec![nvp_vector::rectangle(8.0, 8.0, 40.0, 30.0)]);
+        ui
+    }
+
+    #[test]
+    fn copying_vector_layers_offers_svg_and_pasting_it_back_gives_the_layers() {
+        let fake = Fake::with("text/plain", Vec::new());
+        let mut ui = vector_ui(fake.clone());
+        assert_eq!(shape_count(&ui), 1);
+        ui.copy_layers(false);
+        let held = fake.held.lock().unwrap().clone();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0, SVG_TYPE);
+        let text = String::from_utf8(held[0].1.clone()).unwrap();
+        assert!(text.contains("<svg") && text.contains("<path"), "{text}");
+        assert!(ui.message.as_deref().unwrap().contains("as SVG"));
+        // Own data is recognised: the layers come back, not shapes from the SVG.
+        ui.paste_from_clipboard();
+        wait(&mut ui);
+        assert_eq!(shape_count(&ui), 2);
+        assert_ne!(ui.message.as_deref(), Some("Pasted SVG as editable shapes"));
+        // Another program's copy of the same SVG is taken as shapes.
+        let mut other = vector_ui(fake.clone());
+        *fake.held.lock().unwrap() = vec![(SVG_TYPE.to_string(), held[0].1.clone())];
+        other.paste_from_clipboard();
+        wait(&mut other);
+        assert_eq!(shape_count(&other), 2, "{:?}", other.message);
+    }
+
+    #[test]
+    fn only_vector_selections_go_out_as_svg() {
+        // The setting off: a picture.
+        let fake = Fake::with("text/plain", Vec::new());
+        let mut ui = vector_ui(fake.clone());
+        ui.settings.clipboard_vector = false;
+        ui.copy_layers(false);
+        assert_eq!(fake.held.lock().unwrap()[0].0, "image/png");
+        // A pixel layer: a picture.
+        let fake = Fake::with("text/plain", Vec::new());
+        let mut ui = vector_ui(fake.clone());
+        let shape = ui.selected.unwrap();
+        let px = ui
+            .doc
+            .add_layer(None, "Px", nvp_core::LayerKind::Pixel)
+            .unwrap();
+        ui.doc
+            .pixels_mut(px)
+            .unwrap()
+            .fill_rect(1, 1, 4, 4, [0, 0, 0, 255]);
+        ui.selected = Some(px);
+        ui.copy_layers(false);
+        assert_eq!(fake.held.lock().unwrap()[0].0, "image/png");
+        // Both selected: still a picture (one type, and the pixels would be lost).
+        ui.select_layers(&[shape, px], false);
+        ui.copy_layers(false);
+        assert_eq!(fake.held.lock().unwrap()[0].0, "image/png");
+        // Only the chosen shape is in the SVG, not the others.
+        let fake = Fake::with("text/plain", Vec::new());
+        let mut ui = vector_ui(fake.clone());
+        ui.add_shape("Other", vec![nvp_vector::rectangle(1.0, 1.0, 5.0, 5.0)]);
+        ui.copy_layers(false);
+        let svg = String::from_utf8(fake.held.lock().unwrap()[0].1.clone()).unwrap();
+        assert_eq!(svg.matches("<path").count(), 1, "{svg}");
+    }
+
+    /// A shell script that behaves like `xclip` with a folder as the clipboard.
+    fn fake_xclip(dir: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = "#!/bin/sh\n\
+            store=\"$(dirname \"$0\")/store\"\n\
+            mode=; target=\n\
+            while [ $# -gt 0 ]; do case \"$1\" in -o) mode=o;; -i) mode=i;; -t) shift; target=\"$1\";; esac; shift; done\n\
+            mkdir -p \"$store\"\n\
+            file=\"$store/$(echo \"$target\" | sed 's/\\//__/')\"\n\
+            if [ \"$mode\" = o ]; then\n\
+              if [ \"$target\" = TARGETS ]; then ls \"$store\" | sed 's/__/\\//'; else cat \"$file\" || exit 1; fi\n\
+            else rm -f \"$store\"/*; cat > \"$file\"; fi\n";
+        let path = dir.join("xclip");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn the_xclip_branch_works_against_a_fake_xclip() {
+        let dir = std::env::temp_dir().join(format!("nvp-fakexclip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        fake_xclip(&dir);
+        let tool = ToolClipboard {
+            kind: Tool::X11,
+            dir: Some(dir.clone()),
+        };
+        // A freshly written script may be briefly busy while other tests start processes.
+        let mut types = tool.types();
+        for _ in 0..20 {
+            if types.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            types = tool.types();
+        }
+        assert_eq!(types.unwrap(), Vec::<String>::new());
+        tool.write_image(SVG_TYPE, RECT_SVG.as_bytes()).unwrap();
+        assert_eq!(tool.types().unwrap(), vec![SVG_TYPE.to_string()]);
+        assert_eq!(tool.read(SVG_TYPE).unwrap(), RECT_SVG.as_bytes());
+        assert!(tool.read("text/plain").is_err(), "only pictures are read");
+        assert!(tool.write_image("text/plain", b"x").is_err());
+        // Through the program: paste the SVG, then copy shapes out and read them back.
+        let mut ui = Ui::demo();
+        ui.clip_backend = Arc::new(tool);
+        let before = shape_count(&ui);
+        ui.paste_from_clipboard();
+        wait(&mut ui);
+        assert_eq!(shape_count(&ui), before + 2, "{:?}", ui.message);
+        ui.copy_layers(false);
+        let again = ui.clip_backend.types().unwrap();
+        assert_eq!(again, vec![SVG_TYPE.to_string()]);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

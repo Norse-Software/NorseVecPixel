@@ -15,6 +15,7 @@ impl Ui {
     /// Writes every page as a PDF; the message says what was done and what was written differently
     /// from how it looks.
     pub fn export_pdf(&mut self, path: &Path) -> Result<String, String> {
+        self.ensure_sharp_painter();
         let Some(fonts) = self.fonts.get() else {
             return Err("The fonts are still loading; try again in a moment".into());
         };
@@ -249,6 +250,37 @@ pub(crate) fn advanced_rows(ui: &mut egui::Ui, app: &mut Ui, pick_profile: &mut 
     ui.end_row();
     ui.label("Bookmarks");
     ui.checkbox(&mut o.bookmarks, "one per page");
+    ui.end_row();
+    ui.label("Printer sheets");
+    ui.horizontal(|ui| {
+        let current = o.impose.map(|i| i.kind);
+        egui::ComboBox::from_id_salt("pdf_impose")
+            .selected_text(current.map_or("One page per sheet", |k| k.label()))
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(current.is_none(), "One page per sheet")
+                    .clicked()
+                {
+                    o.impose = None;
+                }
+                for k in nvp_core::ImposeKind::ALL {
+                    if ui.selectable_label(current == Some(k), k.label()).clicked() {
+                        let keep = o.impose.unwrap_or_default();
+                        o.impose = Some(nvp_core::Imposition { kind: k, ..keep });
+                    }
+                }
+            })
+            .named("Printer sheets");
+        if let Some(imp) = &mut o.impose {
+            ui.add_field(
+                egui::DragValue::new(&mut imp.gap)
+                    .range(0.0..=200.0)
+                    .suffix(" pt"),
+            )
+            .named("Gap between pages");
+            ui.checkbox(&mut imp.fold_marks, "fold marks");
+        }
+    });
     ui.end_row();
 }
 

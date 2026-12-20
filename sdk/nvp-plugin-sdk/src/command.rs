@@ -7,11 +7,25 @@ use serde_json::{Value, json};
 /// What the plugin is asked to do.
 #[derive(Clone, Debug, Deserialize)]
 pub struct CommandInput {
+    /// The interface version of the input (1, or 2 for a plugin that speaks version 2).
+    #[serde(default)]
+    pub abi: i32,
     pub command: String,
     /// The command's settings by id.
     #[serde(default)]
     pub params: std::collections::BTreeMap<String, f64>,
     pub document: DocInfo,
+    /// Version 2, when the command `reads` "pixels": the selected pixel layer, cut to the
+    /// selection (or to its content).
+    #[serde(default)]
+    pub pixels: Option<Pixels>,
+    /// Version 2, when the command `reads` "selection": the selection mask in its bounds.
+    #[serde(default)]
+    pub selection: Option<SelectionMask>,
+    /// Version 2, when the command `reads` "contents": what `layer_get` answers for each
+    /// selected layer (text, shape paths, effects, ...; see `docs/API.md`).
+    #[serde(default)]
+    pub contents: Vec<Value>,
 }
 
 impl CommandInput {
@@ -19,6 +33,55 @@ impl CommandInput {
     pub fn param(&self, id: &str, default: f64) -> f64 {
         self.params.get(id).copied().unwrap_or(default)
     }
+}
+
+/// Pixels of a layer (version 2): RGBA8, sRGB, straight alpha, row by row.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Pixels {
+    pub layer: u32,
+    /// Where the part starts in the layer's own pixels (the canvas when `aligned`).
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// The layer is not moved, scaled or turned: its pixels are canvas pixels.
+    pub aligned: bool,
+    /// Base64 of `width * height * 4` bytes.
+    pub rgba: String,
+}
+
+impl Pixels {
+    /// The pixels as bytes (`None` when the text is damaged).
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        crate::ai::base64_decode(&self.rgba)
+            .filter(|b| b.len() == self.width as usize * self.height as usize * 4)
+    }
+}
+
+/// The selection mask (version 2): one byte per pixel, 0 = not selected, 255 = selected.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SelectionMask {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Base64 of `width * height` bytes.
+    pub mask: String,
+}
+
+impl SelectionMask {
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        crate::ai::base64_decode(&self.mask)
+            .filter(|b| b.len() == self.width as usize * self.height as usize)
+    }
+}
+
+/// A command of the program (the same ones agents use, `docs/API.md`) that a version 2 plugin
+/// asks to run after its operations. Runs only with the permissions the user ticked.
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub name: String,
+    pub args: Value,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -200,6 +263,8 @@ pub struct Reply {
     pub message: Option<String>,
     pub error: Option<String>,
     pub ops: Vec<Op>,
+    /// Version 2: commands of the program, run after `ops` in the same undo step.
+    pub calls: Vec<Call>,
 }
 
 impl Reply {
@@ -225,11 +290,29 @@ impl Reply {
         self
     }
 
+    /// Version 2: asks the program to run its command `name` with `args` (an object).
+    pub fn call(mut self, name: &str, args: Value) -> Self {
+        self.calls.push(Call {
+            name: name.into(),
+            args,
+        });
+        self
+    }
+
     pub fn to_json(&self) -> String {
         if let Some(e) = &self.error {
             return json!({"error": e}).to_string();
         }
         let ops: Vec<Value> = self.ops.iter().map(Op::to_value).collect();
-        json!({"message": self.message, "ops": ops}).to_string()
+        let mut v = json!({"message": self.message, "ops": ops});
+        if !self.calls.is_empty() {
+            v["calls"] = Value::Array(
+                self.calls
+                    .iter()
+                    .map(|c| json!({"name": c.name, "args": c.args}))
+                    .collect(),
+            );
+        }
+        v.to_string()
     }
 }

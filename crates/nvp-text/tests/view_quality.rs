@@ -174,6 +174,7 @@ fn vector_alpha(paths: Vec<nvp_core::SubPath>, t: Transform, (tw, th): (u32, u32
         global_fill: None,
         global_stroke: None,
         overprint: false,
+        repeater: None,
     };
     let r = nvp_vector::render(&data.transformed(t), Some((0, 0, tw as i32, th as i32)))
         .expect("drawn");

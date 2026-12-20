@@ -6,7 +6,8 @@ pub enum Persona {
     #[default]
     Pixel,
     Layout,
-    Export,
+    /// Motion graphics and compositing: a timeline of animated properties.
+    Effects,
 }
 
 impl Persona {
@@ -14,13 +15,13 @@ impl Persona {
         Persona::Vector,
         Persona::Pixel,
         Persona::Layout,
-        Persona::Export,
+        Persona::Effects,
     ];
 
     /// How many personas there are (the size of every per-persona setting).
     pub const COUNT: usize = Persona::ALL.len();
 
-    /// The persona with this label (`Vector`, `Pixel`, `Layout`, `Export`, any case).
+    /// The persona with this label (`Vector`, `Pixel`, `Layout`, any case).
     pub fn from_label(label: &str) -> Option<Persona> {
         Persona::ALL
             .into_iter()
@@ -33,8 +34,29 @@ impl Persona {
             Persona::Vector => 0,
             Persona::Pixel => 1,
             Persona::Layout => 2,
-            Persona::Export => 3,
+            Persona::Effects => 3,
         }
+    }
+
+    /// The id of the persona's messages in `assets/lang`.
+    fn message_id(self) -> &'static str {
+        match self {
+            Persona::Vector => "persona-vector",
+            Persona::Pixel => "persona-pixel",
+            Persona::Layout => "persona-layout",
+            Persona::Effects => "persona-effects",
+        }
+    }
+
+    /// The name of the persona in the interface language (`label` is the stable English word
+    /// that settings, workspaces and the agent API use).
+    pub fn display_label(self) -> &'static str {
+        nvp_i18n::tr(self.message_id())
+    }
+
+    /// The one-sentence description in the interface language.
+    pub fn display_description(self) -> &'static str {
+        nvp_i18n::tr_attr(self.message_id(), "description")
     }
 
     pub fn label(self) -> &'static str {
@@ -42,7 +64,22 @@ impl Persona {
             Persona::Vector => "Vector",
             Persona::Pixel => "Pixel",
             Persona::Layout => "Layout",
-            Persona::Export => "Export",
+            Persona::Effects => "Effects",
+        }
+    }
+
+    /// One plain sentence on what the persona is for: the tooltip of its button and the
+    /// description screen readers read.
+    pub fn description(self) -> &'static str {
+        match self {
+            Persona::Vector => "Shapes, pens, text and colour: draw and edit vector artwork.",
+            Persona::Pixel => "Paint, retouch, select and filter pixels.",
+            Persona::Layout => {
+                "Page layout: text frames that flow, tables, picture frames, pages, master pages and PDF."
+            }
+            Persona::Effects => {
+                "Motion graphics: animate any property on a timeline, play it back and export frames."
+            }
         }
     }
 
@@ -52,11 +89,13 @@ impl Persona {
             Persona::Vector => [0x22, 0xB8, 0xCF],
             Persona::Pixel => [0xB1, 0x6A, 0xF0],
             Persona::Layout => [0xF0, 0x7B, 0x63],
-            Persona::Export => [0xE8, 0xB4, 0x3C],
+            Persona::Effects => [0xF2, 0xB1, 0x3C],
         }
     }
 
-    /// Tools in the left column.
+    /// The standard tools of the left column: a short list of the tools most work needs.
+    /// The other tools of the persona (`more_tools`) keep their keys and can be added with
+    /// Edit > Customize Toolbar.
     pub fn tools(self) -> &'static [Tool] {
         use Tool::*;
         match self {
@@ -64,32 +103,44 @@ impl Persona {
                 Move,
                 Artboard,
                 Node,
-                Corner,
-                ShapeBuilder,
-                Knife,
-                Scissors,
                 Pen,
                 Pencil,
                 Shape,
+                ShapeBuilder,
                 Text,
-                TextOnPath,
-                Eyedropper,
                 Hand,
             ],
             Persona::Pixel => &[
                 Move,
                 Crop,
-                Perspective,
-                MeshWarp,
                 Marquee,
                 Lasso,
-                MagicWand,
                 QuickSelect,
                 Brush,
                 Eraser,
                 CloneStamp,
-                Heal,
                 SpotHeal,
+                Fill,
+                Text,
+                Hand,
+            ],
+            Persona::Layout => &[Move, TextFrame, Table, PictureFrame, Shape, Hand],
+            Persona::Effects => &[Move, Pin, Bone, Shape, Pen, Brush, Eraser, Text, Hand],
+        }
+    }
+
+    /// The tools that belong to the persona but are left out of its standard column. Their
+    /// keys still pick them here (as do the command palette and Customize Toolbar).
+    pub fn more_tools(self) -> &'static [Tool] {
+        use Tool::*;
+        match self {
+            Persona::Vector => &[Slice, Corner, Knife, Scissors, TextOnPath, Eyedropper],
+            Persona::Pixel => &[
+                Slice,
+                Perspective,
+                MeshWarp,
+                MagicWand,
+                Heal,
                 Patch,
                 Liquify,
                 Dodge,
@@ -100,24 +151,17 @@ impl Persona {
                 SharpenBrush,
                 RedEye,
                 ColourReplace,
-                Fill,
                 Shape,
-                Text,
                 Eyedropper,
-                Hand,
             ],
-            Persona::Layout => &[
-                Move,
-                Node,
-                TextFrame,
-                Table,
-                Shape,
-                PictureFrame,
-                Eyedropper,
-                Hand,
-            ],
-            Persona::Export => &[Move, Slice, Hand],
+            Persona::Layout => &[Node, Eyedropper],
+            Persona::Effects => &[Node, Eyedropper],
         }
+    }
+
+    /// Whether `tool` belongs to the persona: in its standard column or one of `more_tools`.
+    pub fn has_tool(self, tool: Tool) -> bool {
+        self.tools().contains(&tool) || self.more_tools().contains(&tool)
     }
 }
 
@@ -165,11 +209,15 @@ pub enum Tool {
     Slice,
     Knife,
     Scissors,
+    /// Puppet pins of the Effects persona (see `animui/rig.rs`).
+    Pin,
+    /// Bones of the Effects persona.
+    Bone,
 }
 
 impl Tool {
     /// Every tool, in the order the shortcut editor lists them.
-    pub const ALL: [Tool; 41] = [
+    pub const ALL: [Tool; 43] = [
         Tool::Move,
         Tool::Artboard,
         Tool::Node,
@@ -211,6 +259,8 @@ impl Tool {
         Tool::Slice,
         Tool::Knife,
         Tool::Scissors,
+        Tool::Pin,
+        Tool::Bone,
     ];
 
     /// The name used in files.
@@ -265,6 +315,8 @@ impl Tool {
             Tool::Slice => "Slice",
             Tool::Knife => "Knife",
             Tool::Scissors => "Scissors",
+            Tool::Pin => "Puppet Pin",
+            Tool::Bone => "Bone",
         }
     }
 
@@ -274,7 +326,7 @@ impl Tool {
     pub fn family(self) -> u8 {
         use Tool::*;
         match self {
-            Move | Artboard | Crop | Perspective | MeshWarp | Slice => 0,
+            Move | Artboard | Crop | Perspective | MeshWarp | Slice | Pin | Bone => 0,
             Marquee | Lasso | MagicWand | QuickSelect => 1,
             Brush | Eraser | CloneStamp | Heal | SpotHeal | Patch => 2,
             Liquify | Dodge | Burn | Sponge | Smudge | BlurBrush | SharpenBrush | RedEye
@@ -317,6 +369,7 @@ impl Tool {
             | Tool::ColourReplace
             | Tool::Fill => "brushes",
             Tool::Crop | Tool::Hand => "getting-started",
+            Tool::Pin | Tool::Bone => "effects-rigging",
         }
     }
 
@@ -430,10 +483,16 @@ impl Tool {
                 "Table: drag to make a table (set rows and columns in the options bar first), click a cell to select it (drag or Shift+click for more), double-click to type in it, drag a line to resize a row or column. Merge cells, set fills, lines, a header and banding. Paste text from a spreadsheet (Ctrl+V) to make a table or fill cells."
             }
             Tool::Slice => {
-                "Slice: drag on the canvas to mark a rectangle that is saved as its own picture. Click a slice to select it, drag it to move it, drag the handles of the selected slice to resize it. Names, sizes and which export presets (format, size, quality) each slice uses are in the Export panel; Export slices writes them all."
+                "Slice: drag on the canvas to mark a rectangle that is saved as its own picture. Click a slice to select it, drag it to move it, drag the handles of the selected slice to resize it. Names, sizes and which export presets (format, size, quality) each slice uses are in the Export panel (Window > Export); its Export button writes them all."
             }
             Tool::Knife => {
                 "Knife: drag a line across one or more shapes to cut them into separate shapes. Filled shapes are cut along the line with curves kept as curves; shapes with only an outline are cut at the exact points where the line crosses them. It cuts the selected shapes, or every unlocked shape the line crosses when nothing is selected. The line must go all the way across a shape (enter and leave it). Shift keeps the line at 15 degree steps; Esc drops the line. One undo step."
+            }
+            Tool::Pin => {
+                "Puppet Pin: bends the selected layer like a puppet. Click on the picture to put a pin (the first pin lays a mesh over what the layer shows); drag a pin and the picture follows, staying as rigid as it can round the other pins. Alt+click takes a pin away. Pins are animatable: with the stopwatch of a pin on, every drag at the playhead is a key. The Inspector sets a pin's stiffness and reach and can make it follow a bone."
+            }
+            Tool::Bone => {
+                "Bone: drag from a joint to the tip to draw a bone. With a bone selected, a drag from its tip draws a child bone; everything inside a bone turns with it. A bone inside a bone can use inverse kinematics (the Inspector's IK switch): the pair turns so the tip reaches the IK target. Puppet meshes and pins can follow bones."
             }
             Tool::Scissors => {
                 "Scissors: click on the outline of a shape to split its path at that point. A closed path is opened there; an open path becomes two separate shapes. The point that would be cut is marked while you hover. One undo step."
@@ -458,7 +517,7 @@ mod description_tests {
     #[test]
     fn every_tool_in_the_column_explains_itself() {
         for persona in Persona::ALL {
-            for tool in persona.tools() {
+            for tool in persona.tools().iter().chain(persona.more_tools()) {
                 let text = tool.description();
                 assert!(text.len() > 40, "{} has too little text", tool.label());
                 assert!(
@@ -485,21 +544,58 @@ mod persona_tests {
     use super::*;
 
     #[test]
-    fn four_personas_and_none_of_them_is_an_empty_ai_column() {
+    fn four_personas_and_export_is_not_one_of_them() {
         let labels: Vec<&str> = Persona::ALL.iter().map(|p| p.label()).collect();
-        assert_eq!(labels, ["Vector", "Pixel", "Layout", "Export"]);
+        assert_eq!(labels, ["Vector", "Pixel", "Layout", "Effects"]);
         assert_eq!(Persona::COUNT, 4);
+        assert_eq!(Persona::from_label("effects"), Some(Persona::Effects));
         for (i, p) in Persona::ALL.into_iter().enumerate() {
             assert_eq!(p.index(), i);
         }
         assert_eq!(Persona::from_label("ai"), None);
-        assert_eq!(Persona::from_label(" export "), Some(Persona::Export));
+        assert_eq!(Persona::from_label(" export "), None);
+        assert_eq!(Persona::from_label(" layout "), Some(Persona::Layout));
+    }
+
+    #[test]
+    fn the_slice_tool_stays_in_the_vector_and_pixel_personas() {
+        assert!(Persona::Vector.has_tool(Tool::Slice));
+        assert!(Persona::Pixel.has_tool(Tool::Slice));
+    }
+
+    #[test]
+    fn the_standard_columns_are_short_and_lose_no_tool() {
+        for p in Persona::ALL {
+            assert!(p.tools().len() <= 12, "{p:?} column is long");
+            for t in p.more_tools() {
+                assert!(!p.tools().contains(t), "{p:?}: {t:?} twice");
+            }
+            assert!(p.tools().contains(&Tool::Move) && p.tools().contains(&Tool::Hand));
+            // The colour picker lives in the Color panel and on its key.
+            assert!(!p.tools().contains(&Tool::Eyedropper));
+            assert!(p.has_tool(Tool::Eyedropper));
+        }
+        // Every tool still belongs to some persona.
+        for t in Tool::ALL {
+            assert!(Persona::ALL.iter().any(|p| p.has_tool(t)), "{t:?} lost");
+        }
+    }
+
+    #[test]
+    fn every_persona_says_in_one_plain_sentence_what_it_is_for() {
+        for p in Persona::ALL {
+            let text = p.description();
+            assert!(text.len() > 20, "{p:?}");
+            assert!(text.ends_with('.'), "{p:?}");
+            assert!(text.is_ascii(), "{p:?}: plain characters only");
+        }
+        assert!(Persona::Layout.description().contains("master pages"));
     }
 
     #[test]
     fn every_tool_in_a_column_is_a_real_tool() {
         for persona in Persona::ALL {
-            for tool in persona.tools() {
+            for tool in persona.tools().iter().chain(persona.more_tools()) {
                 assert!(Tool::ALL.contains(tool), "{} is not listed", tool.label());
             }
         }

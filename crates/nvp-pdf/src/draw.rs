@@ -433,6 +433,8 @@ fn pieces(v: &VectorData) -> Vec<VectorData> {
 
 /// Draws a shape layer as paths. Returns whether it could (otherwise the layer's picture is used).
 pub(crate) fn shape(pc: &mut PageCtx, v: &VectorData, eff: Transform, opacity: f32) -> bool {
+    // A repeater's copies are written as plain paths.
+    let v = &*v.expanded();
     let list = pieces(v);
     let size = nvp_vector::bounds(v).map_or((0.0, 0.0), |b| (b.x1 - b.x0, b.y1 - b.y0));
     let ok = |p: &VectorData| {
@@ -565,8 +567,9 @@ fn embedded_text(
     eff: Transform,
     opacity: f32,
 ) -> bool {
-    // Letters turned along a path are written as outlines (an embedded glyph has no turn).
-    if data.path.is_some() {
+    // Letters turned along a path or moved by animators are written as outlines (an embedded
+    // glyph has no turn or scale of its own).
+    if data.path.is_some() || !data.animators.is_empty() {
         return false;
     }
     let Ok(runs) = nvp_text::text_runs(pc.ctx.fonts, data, frames, which) else {

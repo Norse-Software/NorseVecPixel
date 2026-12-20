@@ -118,19 +118,19 @@ impl TopWidths {
         };
         let menus = crate::menus::MENU_TITLES
             .iter()
-            .map(|t| text(t, &body) + pad + gap)
+            .map(|t| text(crate::lang::menu_title(t), &body) + pad + gap)
             .sum::<f32>();
         let medium = crate::uifont::medium(ui.ctx(), crate::theme::TEXT_LABEL);
         let personas = crate::persona::Persona::ALL
             .iter()
-            .map(|p| (text(p.label(), &medium) + pad).max(64.0) + 2.0)
+            .map(|p| (text(p.display_label(), &medium) + pad).max(64.0) + 2.0)
             .sum::<f32>()
             + 2.0 * crate::menus::SEGMENT_INSET
             + gap;
         TopWidths {
             logo: 6.0 + 20.0 + 6.0 + 15.0 * crate::icons::WORDMARK_ASPECT + 6.0 + 6.0 + gap,
             menus,
-            menu_button: text("Menu", &body) + pad + gap,
+            menu_button: text(nvp_i18n::tr("menu-folded"), &body) + pad + gap,
             personas: personas + TOP_GAP,
             search: crate::topbar::SEARCH_WIDTH + TOP_GAP + gap,
             // The whole name and state of the document as the last frame had them.
@@ -171,20 +171,26 @@ pub fn top_bar(ui: &mut egui::Ui, app: &mut crate::app::Ui) {
     egui::MenuBar::new().ui(ui, |ui| {
         // Measured inside the bar, which has its own button style.
         let fold = TopWidths::measure(ui).fold(ui.available_width());
-        crate::topbar::logo(ui, app);
-        ui.add_space(6.0);
-        if fold.menus {
-            ui.menu_button("Menu", |ui| crate::menus::menu_items(ui, app))
+        // Mirrored when the interface runs right to left: the logo and the menus start at the
+        // right edge.
+        crate::lang::mirrored_row(ui, |ui| {
+            crate::topbar::logo(ui, app);
+            ui.add_space(6.0);
+            if fold.menus {
+                ui.menu_button(nvp_i18n::tr("menu-folded"), |ui| {
+                    crate::menus::menu_items(ui, app)
+                })
                 .response
                 .on_hover_text("File, Edit, Document and the other menus");
-        } else {
-            crate::menus::menu_items(ui, app);
-        }
-        ui.add_space(TOP_GAP);
-        crate::menus::persona_bar(ui, app);
-        ui.add_space(TOP_GAP);
-        crate::topbar::command_search(ui, app, fold.search, fold.search_width);
-        crate::topbar::document_state(ui, app);
+            } else {
+                crate::menus::menu_items(ui, app);
+            }
+            ui.add_space(TOP_GAP);
+            crate::menus::persona_bar(ui, app);
+            ui.add_space(TOP_GAP);
+            crate::topbar::command_search(ui, app, fold.search, fold.search_width);
+            crate::topbar::document_state(ui, app);
+        });
     });
 }
 
@@ -469,7 +475,7 @@ fn dock_card(
 /// or narrower, and the width is remembered (`Settings::panels_card_width`) when the button is
 /// let go. The zone lies in the gap beside the card, so it takes nothing from the panels.
 fn card_edge(ctx: &egui::Context, card: egui::Rect, app: &mut crate::app::Ui) {
-    let left = !app.settings.panels_left;
+    let left = !app.settings.panels_on_left();
     let x = if left {
         card.left() - CARD_EDGE_GRAB - 1.0
     } else {
@@ -558,11 +564,23 @@ pub fn cards(
     dock: &mut egui_dock::DockState<crate::panels::Tab>,
 ) {
     let ctx = ui.ctx().clone();
+    let mut middle = ui.available_rect_before_wrap();
+    // The Effects persona: the timeline is a card along the bottom; the rest is planned above.
+    let effects = app.persona == crate::persona::Persona::Effects && app.show_ui;
+    let timeline = effects.then(|| {
+        let h = crate::animui::timeline_height(middle.height());
+        let r = egui::Rect::from_min_max(
+            egui::pos2(middle.left() + CARD_GAP, middle.bottom() - CARD_GAP - h),
+            egui::pos2(middle.right() - CARD_GAP, middle.bottom() - CARD_GAP),
+        );
+        middle.max.y = r.top();
+        r
+    });
     let input = CardInput {
-        middle: ui.available_rect_before_wrap(),
+        middle,
         show_ui: app.show_ui,
-        tools_right: app.settings.tools_right,
-        panels_left: app.settings.panels_left,
+        tools_right: app.settings.tools_on_right(),
+        panels_left: app.settings.panels_on_left(),
         dock_width: app.settings.panels_card_width,
         tools_height: crate::menus::tool_column_rects(&ctx)
             .map(|r| r.content_height + crate::theme::SPACE_SM),
@@ -590,8 +608,19 @@ pub fn cards(
             },
         );
     }
+    if let Some(r) = timeline {
+        card(&ctx, "timeline_card", r, egui::Margin::same(8), |ui| {
+            crate::animui::timeline(ui, app);
+        });
+    }
     if let Some(r) = placed.dock {
-        dock_card(&ctx, r, app, dock);
+        if effects {
+            card(&ctx, "effects_card", r, egui::Margin::same(10), |ui| {
+                crate::animui::side_panels(ui, app);
+            });
+        } else {
+            dock_card(&ctx, r, app, dock);
+        }
         card_edge(&ctx, r, app);
     }
     if let Some(r) = placed.tabs {
@@ -710,7 +739,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("{width}: no {name}"))
             };
             let vector = last("Vector");
-            let export = last("Export");
+            let layout = last("Layout");
             let search = get("Search commands");
             let switch = get("Autosave");
             let menus_end = if nodes.iter().any(|(l, _)| l == "Help") {
@@ -724,8 +753,8 @@ mod tests {
                 "{width}: menus {menus_end} personas {vector:?}"
             );
             assert!(
-                export.right() <= search.left(),
-                "{width}: personas {export:?} search {search:?}"
+                layout.right() <= search.left(),
+                "{width}: personas {layout:?} search {search:?}"
             );
             assert!(
                 search.right() <= switch.left(),

@@ -408,7 +408,10 @@ pub static SPECS: &[Spec] = &[
         group: Group::Edit,
         summary: "Paint a line into the quick mask: add to the selection or take away.",
         help: "Needs quick mask mode (quick_mask on). points is x0, y0, x1, y1, ... in canvas \
-               pixels (one point makes a dab). size is the brush diameter.",
+               pixels (one point makes a dab). size is the brush diameter. A stroke that ends \
+               back near its start also fills (or clears) its inside while fill_loops is on \
+               (quick_mask_options). Each call is one stroke; turning quick mask off makes \
+               all of them one undo step.",
         params: &[
             Param::req(
                 "points",

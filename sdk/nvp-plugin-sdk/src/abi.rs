@@ -5,7 +5,9 @@
 use crate::{CommandInput, Plugin, ai, command::Reply};
 use std::cell::RefCell;
 
-pub const ABI_VERSION: i32 = 1;
+/// The interface version the SDK speaks (2: commands may read pixels and contents and answer
+/// with calls). Manifests of version 1 still work with it.
+pub const ABI_VERSION: i32 = 2;
 
 /// A picture to change in place: RGBA8, sRGB, straight (not premultiplied) alpha, row by row.
 pub struct Image<'a> {

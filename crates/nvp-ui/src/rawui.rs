@@ -41,6 +41,8 @@ pub struct DevelopDialog {
     pub info: nvp_raw::RawInfo,
     dev: nvp_raw::Developer,
     pub settings: Settings,
+    /// What Reset and Before go back to: the starting settings for this file.
+    defaults: Settings,
     pub depth: OutDepth,
     /// Show the picture with the default settings instead of the current ones.
     pub before: bool,
@@ -58,7 +60,9 @@ impl DevelopDialog {
         let info = raw.info.clone();
         let dev = nvp_raw::Developer::new(raw);
         let as_shot = dev.as_shot_temp_tint();
+        let defaults = Settings::for_raw(dev.raw());
         DevelopDialog {
+            defaults,
             path,
             info,
             dev,
@@ -76,7 +80,7 @@ impl DevelopDialog {
     /// The preview with the current (or, with Before, the default) settings.
     pub fn preview(&mut self) -> nvp_raw::Developed {
         let s = if self.before {
-            Settings::default()
+            self.defaults.clone()
         } else {
             self.settings.clone()
         };
@@ -244,11 +248,12 @@ impl Ui {
     pub fn open_raw(&mut self, path: &Path) -> Result<String, String> {
         let RawRead { info, raw, preview } = read_raw(path)?;
         if let Some(raw) = raw {
-            self.develop = Some(Box::new(DevelopDialog::new(
-                path.to_path_buf(),
-                raw,
-                Settings::default(),
-            )));
+            let start = Settings::for_raw(&raw);
+            self.develop = Some(Box::new(DevelopDialog::new(path.to_path_buf(), raw, start)));
+            // The file was asked for, so the start-up "New Document" choice is answered.
+            if self.new_dialog.as_ref().is_some_and(|d| d.startup) {
+                self.new_dialog = None;
+            }
             self.recent.push(path);
             return Ok(format!(
                 "{}: set it up in the Develop window",
@@ -283,7 +288,8 @@ impl Ui {
     pub fn place_raw(&mut self, path: &Path) -> Result<String, String> {
         let RawRead { info, raw, preview } = read_raw(path)?;
         if let Some(raw) = raw {
-            let mut dlg = DevelopDialog::new(path.to_path_buf(), raw, Settings::default());
+            let start = Settings::for_raw(&raw);
+            let mut dlg = DevelopDialog::new(path.to_path_buf(), raw, start);
             dlg.into_current = self.has_document;
             self.develop = Some(Box::new(dlg));
             return Ok(format!(
@@ -355,13 +361,15 @@ impl Ui {
             let layer = format!("Developed ({name})");
             let (w, h) = (d.width as u32, d.height as u32);
             if self.doc.is_float() || depth == OutDepth::Float {
-                self.place_image32(
+                // The develop hands out linear sRGB.
+                self.place_image32_from(
                     layer,
                     nvp_io::Rgba32Image {
                         width: w,
                         height: h,
                         data: d.rgba.clone(),
                     },
+                    nvp_core::WorkingSpace::SrgbLinear,
                 );
             } else {
                 self.place_image16(
@@ -525,7 +533,7 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
                         .named("Reset")
                         .clicked()
                     {
-                        dlg.settings = Settings::default();
+                        dlg.settings = dlg.defaults.clone();
                     }
                     ui.toggle_value(&mut dlg.before, "Before").named("Before");
                     egui::ComboBox::from_label("Document")

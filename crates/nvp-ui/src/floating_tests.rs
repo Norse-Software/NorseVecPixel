@@ -1317,3 +1317,44 @@ fn panels_from_the_window_menu_go_to_a_group_with_room() {
     assert_eq!(styles.node, history.node);
     assert_ne!(histogram.node, history.node);
 }
+
+/// In quick mask mode the Brush options bar shows "Fill closed loops" without sideways
+/// scrolling in a 1600 pt window (a real-window test found it cut off after "Symmetr..." in
+/// the floating layout), floating and docked. Narrower bars still scroll as before.
+#[test]
+fn the_quick_mask_loop_option_is_in_view_without_scrolling() {
+    for kind in [UiLayout::Floating, UiLayout::Docked] {
+        let mut app = floating_demo();
+        app.settings.layout = kind;
+        app.begin_quick_mask().expect("quick mask starts");
+        let mut dock = layout::default_dock();
+        let size = (1600.0, 1000.0);
+        let mut w = Window::new(size, false);
+        w.ctx.enable_accesskit();
+        w.frames(&mut app, &mut dock, 4, vec![]);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(size.0, size.1),
+            )),
+            time: Some(10.0),
+            ..Default::default()
+        };
+        let out = w.ctx.run_ui(raw, |ui| {
+            crate::app::chrome_regions(ui, &mut app, &mut dock);
+            egui::CentralPanel::default().show(ui, |ui| crate::tabs::bar(ui, &mut app));
+        });
+        let update = out.platform_output.accesskit_update.expect("accesskit");
+        let check = node_at(&update, "Fill closed loops").expect("the option is drawn");
+        let bar_right = if kind == UiLayout::Floating {
+            w.cards().options.expect("the options card").right()
+        } else {
+            size.0
+        };
+        // Inside the bar and clear of the fade at a cut end (about 24 pt).
+        assert!(
+            check.right() <= bar_right - 24.0 && check.left() >= 0.0,
+            "{kind:?}: the option is cut off: {check:?}, the bar ends at {bar_right}"
+        );
+    }
+}

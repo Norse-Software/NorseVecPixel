@@ -11,6 +11,7 @@
 
 use crate::par::{par_chunks, par_map};
 use crate::space::SpaceExt;
+use nvp_color::{linear_to_srgb, srgb_to_linear};
 use nvp_core::filter::{gaussian_kernel, noise_unit};
 use nvp_core::{BlendSpace, Filter};
 
@@ -188,6 +189,35 @@ pub fn apply_filter_in(
             fidelity,
         } => crate::cutout::cutout_in(src, w, h, levels, simplicity, fidelity, sp),
         Filter::LensFlare(ref f) => crate::flare::lens_flare_in(f, src, w, h, hdr, sp),
+        Filter::Fx(ref fx) => crate::fxlib::apply_fx(fx, src, w, h, sp),
+        Filter::LumaToAlpha => src
+            .iter()
+            .map(|s| {
+                let y = 0.2126 * sp.enc(s[0]) + 0.7152 * sp.enc(s[1]) + 0.0722 * sp.enc(s[2]);
+                [s[0], s[1], s[2], s[3] * y]
+            })
+            .collect(),
+        Filter::StickerOutline(ref s) => crate::sticker::sticker_in(src, w, h, s, sp),
+        Filter::ColourTransform { from, to } => {
+            let m = nvp_core::scene::convert_matrix(from, to);
+            src.iter()
+                .map(|s| {
+                    if sp == BlendSpace::Srgb {
+                        let d = [s[0], s[1], s[2]].map(|v| srgb_to_linear(v.clamp(0.0, 1.0)));
+                        let c = nvp_core::scene::apply(&m, d);
+                        [
+                            linear_to_srgb(c[0]),
+                            linear_to_srgb(c[1]),
+                            linear_to_srgb(c[2]),
+                            s[3],
+                        ]
+                    } else {
+                        let c = nvp_core::scene::apply(&m, [s[0], s[1], s[2]]);
+                        [c[0], c[1], c[2], s[3]]
+                    }
+                })
+                .collect()
+        }
         Filter::LocalContrast {
             radius,
             amount,
@@ -445,7 +475,7 @@ fn emboss(src: &[Px], w: usize, h: usize, angle: f32, depth: f32, sp: BlendSpace
 
 /// Bilinear sample of a premultiplied picture at the point (`fx`, `fy`) (pixel centres at
 /// half-integers), taps clamped to the picture; the same sums as the shader.
-fn bilinear(pm: &[Px], w: usize, h: usize, fx: f32, fy: f32) -> Px {
+pub(crate) fn bilinear(pm: &[Px], w: usize, h: usize, fx: f32, fy: f32) -> Px {
     let (u, v) = (fx - 0.5, fy - 0.5);
     let (x0, y0) = (u.floor(), v.floor());
     let (tx, ty) = (u - x0, v - y0);
@@ -538,7 +568,7 @@ pub(crate) fn clamp_index(i: isize, len: usize) -> usize {
 }
 
 /// Separable Gaussian blur on premultiplied colour: horizontal pass, then vertical.
-fn gaussian(src: &[Px], w: usize, h: usize, sigma: f32) -> Vec<Px> {
+pub(crate) fn gaussian(src: &[Px], w: usize, h: usize, sigma: f32) -> Vec<Px> {
     let kernel = gaussian_kernel(sigma);
     let r = (kernel.len() / 2) as isize;
     let premult: Vec<Px> = src.iter().map(|p| premultiply(*p)).collect();

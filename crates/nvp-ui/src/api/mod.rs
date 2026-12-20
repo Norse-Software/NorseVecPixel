@@ -8,6 +8,9 @@
 //! thread once per frame (`Ui::api_poll`), so the person sees every change happen.
 
 mod ai;
+mod anim;
+mod animclips;
+mod animpro;
 mod appearance;
 mod arrange;
 mod arrangepath;
@@ -24,8 +27,12 @@ mod coverage;
 mod document;
 mod editing;
 mod exports;
+mod expressions;
+#[cfg(test)]
+mod expressions_tests;
 mod extras;
 mod files;
+mod fxlibrary;
 mod host;
 mod indexed;
 mod inspect;
@@ -35,8 +42,13 @@ mod layers;
 mod layout;
 mod liquify;
 mod livegroup;
+mod meme;
+mod memeanim;
+mod memeexport;
+mod memegif;
 #[cfg(test)]
 pub(crate) mod menucoverage;
+mod mergepics;
 mod misc;
 mod nodes;
 mod option_ops;
@@ -45,17 +57,29 @@ mod pages;
 mod pathfinder;
 mod pathops;
 mod program;
+mod pubflow;
+#[cfg(test)]
+mod pubflow_tests;
 mod publish;
 mod quickselect;
 mod raw;
 mod render;
 mod retouch;
+mod rig;
+#[cfg(test)]
+mod rig_tests;
+mod scene;
+mod scripting;
 mod select;
 mod selecting;
 mod selecting2;
 pub(crate) mod smart;
+mod space3d;
+mod sticker;
 mod styling;
+mod swatchpalettes;
 mod symbols;
+mod templates;
 mod text;
 mod textpath;
 mod transform;
@@ -63,16 +87,33 @@ mod typesetting;
 mod typography;
 mod value;
 mod vector;
+mod video;
 pub mod windowless;
 
+#[cfg(test)]
+mod animformats_tests;
 #[cfg(test)]
 mod interface_tests;
 #[cfg(test)]
 mod jobs_tests;
 #[cfg(test)]
+mod memeanim_tests;
+#[cfg(test)]
+mod memeexport_tests;
+#[cfg(test)]
+mod memegif_tests;
+#[cfg(test)]
+mod mergepics_tests;
+#[cfg(test)]
 mod pathops2_tests;
 #[cfg(test)]
 mod pathops_tests;
+#[cfg(test)]
+mod pdfimport_tests;
+#[cfg(test)]
+mod tablefeat_tests;
+#[cfg(test)]
+mod templates_tests;
 #[cfg(test)]
 pub(crate) mod testkit;
 #[cfg(test)]
@@ -274,6 +315,7 @@ pub fn registry() -> &'static [&'static Spec] {
             labcolour::SPECS,
             select::SPECS,
             styling::SPECS,
+            fxlibrary::SPECS,
             content::SPECS,
             brushes::SPECS,
             retouch::SPECS,
@@ -295,29 +337,47 @@ pub fn registry() -> &'static [&'static Spec] {
             pathfinder::SPECS,
             pathops::SPECS,
             colours::SPECS,
+            swatchpalettes::SPECS,
             organise::SPECS,
             symbols::SPECS,
             smart::SPECS,
             program::SPECS,
             publish::SPECS,
+            pubflow::SPECS,
             vector::SPECS,
             text::SPECS,
             textpath::SPECS,
             arrange::SPECS,
             arrangepath::SPECS,
+            mergepics::SPECS,
             clipboard::SPECS,
             selecting::SPECS,
             selecting2::SPECS,
             quickselect::SPECS,
+            sticker::SPECS,
             typesetting::SPECS,
             typography::SPECS,
             exports::SPECS,
+            meme::SPECS,
             editing::SPECS,
             pages::SPECS,
             render::SPECS,
             interface::SPECS,
             autosave::SPECS,
+            memeexport::SPECS,
+            memeanim::SPECS,
+            memegif::SPECS,
+            templates::SPECS,
             transform::SPECS,
+            anim::SPECS,
+            video::SPECS,
+            animpro::SPECS,
+            space3d::SPECS,
+            rig::SPECS,
+            animclips::SPECS,
+            scene::SPECS,
+            scripting::SPECS,
+            expressions::SPECS,
         ] {
             all.extend(part.iter());
         }

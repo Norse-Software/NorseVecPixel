@@ -22,12 +22,25 @@ struct Params {
     encoded: f32,           // 1 = an sRGB-blended document: colours are encoded values
     bi_this: vec4<f32>,     // blend ranges of the layer's own brightness (see nvp_core::BlendIf)
     bi_under: vec4<f32>,    // and of what is below
+    mask_k: f32,            // texels of the mask texture per layer pixel (1, or 1/2^n for a reduced copy)
+    pad_c: f32,
+    pad_d: f32,
+    pad_e: f32,
 }
 
 @group(0) @binding(0) var backdrop_tex: texture_2d<f32>;
 @group(0) @binding(1) var src_tex: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> params: Params;
 @group(0) @binding(3) var mask_tex: texture_2d<f32>;
+
+// A 3D or motion-blurred layer (nvp_core::space3d): the layer is seen through `count` canvas ->
+// layer homographies (three rows each: x, y, w) and the average of what they show is drawn,
+// mask included, its colour multiplied by `shade`. count 0 = the ordinary path above.
+struct Space {
+    head: vec4<f32>,               // x = count, yzw = shade (linear-light multiplier)
+    maps: array<vec4<f32>, 48>,    // 16 samples x 3 rows
+}
+@group(0) @binding(4) var<uniform> space: Space;
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     // Exact curve in the shader instead of the texture unit's sRGB decode: the hardware
@@ -277,21 +290,69 @@ fn fetch_mask(t: vec2<i32>) -> f32 {
     return params.mask_default;
 }
 
+// The mask at layer position `sp` (layer pixels, pixel centres at whole numbers), bilinear; a
+// reduced mask copy (mask_k < 1) is read at its own texels.
+fn mask_at(sp: vec2<f32>) -> f32 {
+    var ms = sp;
+    if (params.mask_k != 1.0) {
+        ms = (sp + vec2<f32>(0.5)) * params.mask_k - vec2<f32>(0.5);
+    }
+    let fl = floor(ms);
+    let f = ms - fl;
+    let i0 = vec2<i32>(fl);
+    return (1.0 - f.x) * (1.0 - f.y) * fetch_mask(i0) + f.x * (1.0 - f.y) * fetch_mask(i0 + vec2<i32>(1, 0))
+        + (1.0 - f.x) * f.y * fetch_mask(i0 + vec2<i32>(0, 1)) + f.x * f.y * fetch_mask(i0 + vec2<i32>(1, 1));
+}
+
+// Premultiplied colour of the layer seen through sample `i` of `space`, its mask folded in;
+// transparent where the point lies behind the horizon. Mirrors nvp_raster's projected layers.
+fn space_sample(i: u32, c: vec2<f32>) -> vec4<f32> {
+    let r0 = space.maps[3u * i];
+    let r1 = space.maps[3u * i + 1u];
+    let r2 = space.maps[3u * i + 2u];
+    let w = r2.x * c.x + r2.y * c.y + r2.z;
+    if (w <= 1e-9) {
+        return vec4<f32>(0.0);
+    }
+    let sp = vec2<f32>(
+        (r0.x * c.x + r0.y * c.y + r0.z) / w - 0.5,
+        (r1.x * c.x + r1.y * c.y + r1.z) / w - 0.5);
+    let ss = (sp + vec2<f32>(0.5)) * params.src_k - vec2<f32>(0.5);
+    let fl = floor(ss);
+    let f = ss - fl;
+    let i0 = vec2<i32>(fl);
+    var acc = (1.0 - f.x) * (1.0 - f.y) * fetch_src(i0) + f.x * (1.0 - f.y) * fetch_src(i0 + vec2<i32>(1, 0))
+        + (1.0 - f.x) * f.y * fetch_src(i0 + vec2<i32>(0, 1)) + f.x * f.y * fetch_src(i0 + vec2<i32>(1, 1));
+    if (params.mask_enabled == 1u) {
+        acc = acc * mask_at(sp);
+    }
+    return acc;
+}
+
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(pos.xy);
     let b = textureLoad(backdrop_tex, p, 0);
 
+    let n = u32(space.head.x);
+    if (n > 0u && params.mode != 255u) {
+        var acc = vec4<f32>(0.0);
+        for (var i = 0u; i < n; i = i + 1u) {
+            acc = acc + space_sample(i, pos.xy);
+        }
+        acc = acc / f32(n);
+        var s = vec4<f32>(0.0);
+        if (acc.a > 0.0) {
+            s = vec4<f32>(acc.rgb / acc.a * space.head.yzw, acc.a);
+        }
+        let rw = range_weight(params.bi_this, brightness(s.rgb)) * range_weight(params.bi_under, brightness(b.rgb));
+        s.a = s.a * rw;
+        return blend_pixel(params.mode, b, s, params.opacity);
+    }
+
     // Bilinear weights for the transformed case (unused otherwise). `sp` is in layer pixels (the
     // mask lives there), `ss` in texels of the source texture (the same unless it is a reduced copy).
     let sp = layer_pos(pos.xy);
-    let fl = floor(sp);
-    let f = sp - fl;
-    let i0 = vec2<i32>(fl);
-    let w00 = (1.0 - f.x) * (1.0 - f.y);
-    let w10 = f.x * (1.0 - f.y);
-    let w01 = (1.0 - f.x) * f.y;
-    let w11 = f.x * f.y;
     let ss = (sp + vec2<f32>(0.5)) * params.src_k - vec2<f32>(0.5);
     let sfl = floor(ss);
     let sf = ss - sfl;
@@ -305,8 +366,7 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (params.mode == 255u) {
         var mv: f32;
         if (params.mask_xform == 1u) {
-            mv = w00 * fetch_mask(i0) + w10 * fetch_mask(i0 + vec2<i32>(1, 0))
-                + w01 * fetch_mask(i0 + vec2<i32>(0, 1)) + w11 * fetch_mask(i0 + vec2<i32>(1, 1));
+            mv = mask_at(sp);
         } else {
             mv = fetch_mask(p);
         }
@@ -341,8 +401,7 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         if (params.mask_xform == 1u) {
             // Masks are smooth data (painted soft edges, gradients): always bilinear, also
             // when the view is magnified and the picture itself shows its pixels.
-            m = w00 * fetch_mask(i0) + w10 * fetch_mask(i0 + vec2<i32>(1, 0))
-                + w01 * fetch_mask(i0 + vec2<i32>(0, 1)) + w11 * fetch_mask(i0 + vec2<i32>(1, 1));
+            m = mask_at(sp);
         } else {
             m = fetch_mask(p);
         }

@@ -50,6 +50,67 @@ pub struct FrameData {
     /// The text is poured into this shape instead of the whole box (polygons in the frame's
     /// own coordinates); text outside it is not drawn.
     pub shape: Option<crate::textpath::TextShape>,
+    /// The text is drawn at the largest size that fits this fixed frame (see `TextFit`); the
+    /// stored text keeps the size it was given, only what is drawn changes.
+    pub fit: Option<TextFit>,
+}
+
+/// Smallest and largest font size `TextFit` may choose, in pixels.
+pub const MIN_FIT_SIZE: f32 = 2.0;
+pub const MAX_FIT_SIZE: f32 = 2000.0;
+/// Most lines `TextFit::max_lines` may ask for.
+pub const MAX_FIT_LINES: u32 = 1000;
+
+/// Shrink (or grow) text to fit its frame. The text is drawn at the largest size between
+/// `min_size` and `max_size` (in steps of at most half a pixel) at which every line is shown in
+/// the frame, there are at most `max_lines` lines (0 = any number) and no word is broken inside
+/// unless even `min_size` cannot avoid it. Sizes of parts of the text that have their own size
+/// keep their ratio to the text's size. The choice depends only on the text, the frame and the
+/// fonts, so every renderer (canvas, detail view, PDF, pictures in SVG) draws the same size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextFit {
+    pub min_size: f32,
+    pub max_size: f32,
+    /// Most lines the text may take; 0 = no limit.
+    pub max_lines: u32,
+    /// When set, the outline is this share of the drawn size wide (the outline grows and
+    /// shrinks with the text). 0.08 gives the classic caption look.
+    pub outline_ratio: Option<f32>,
+}
+
+impl Default for TextFit {
+    fn default() -> Self {
+        Self {
+            min_size: 12.0,
+            max_size: 160.0,
+            max_lines: 0,
+            outline_ratio: None,
+        }
+    }
+}
+
+impl TextFit {
+    /// The same fit with every value in range (min <= max, finite, ratio 0..=0.5).
+    pub fn tamed(self) -> Self {
+        let tame = |v: f32, d: f32| {
+            if v.is_finite() {
+                v.clamp(MIN_FIT_SIZE, MAX_FIT_SIZE)
+            } else {
+                d
+            }
+        };
+        let min_size = tame(self.min_size, 12.0);
+        let max_size = tame(self.max_size, 160.0).max(min_size);
+        Self {
+            min_size,
+            max_size,
+            max_lines: self.max_lines.min(MAX_FIT_LINES),
+            outline_ratio: self
+                .outline_ratio
+                .filter(|r| r.is_finite())
+                .map(|r| r.clamp(0.0, 0.5)),
+        }
+    }
 }
 
 impl Default for FrameData {
@@ -67,6 +128,7 @@ impl Default for FrameData {
             baseline_grid: None,
             obstacles: Vec::new(),
             shape: None,
+            fit: None,
         }
     }
 }
@@ -99,6 +161,7 @@ impl FrameData {
         if self.shape.as_mut().is_some_and(|s| !s.sanitize()) {
             self.shape = None;
         }
+        self.fit = self.fit.map(TextFit::tamed);
         self.columns = self.columns.clamp(1, MAX_COLUMNS);
         self.gutter = tame(self.gutter, 0.0, 2000.0, 24.0);
         self.width = tame(self.width, MIN_FRAME, MAX_FRAME, 400.0);
@@ -153,5 +216,31 @@ mod tests {
         small.sanitize();
         assert!(small.inner().0 >= 1.0);
         assert!(FrameData::default().auto_size && !FrameData::fixed(50.0, 50.0).auto_size);
+    }
+
+    #[test]
+    fn a_fit_is_tamed() {
+        let t = TextFit {
+            min_size: f32::NAN,
+            max_size: -5.0,
+            max_lines: u32::MAX,
+            outline_ratio: Some(f32::INFINITY),
+        }
+        .tamed();
+        assert_eq!(t.min_size, 12.0);
+        assert!(t.max_size >= t.min_size);
+        assert_eq!(t.max_lines, MAX_FIT_LINES);
+        assert_eq!(t.outline_ratio, None);
+        let t = TextFit {
+            min_size: 90.0,
+            max_size: 10.0,
+            max_lines: 2,
+            outline_ratio: Some(2.0),
+        }
+        .tamed();
+        assert_eq!(
+            (t.min_size, t.max_size, t.outline_ratio),
+            (90.0, 90.0, Some(0.5))
+        );
     }
 }

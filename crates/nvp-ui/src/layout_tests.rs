@@ -229,7 +229,7 @@ fn a_folded_group_opens_from_a_title_or_the_window_menu() {
     assert!(!folded(&dock), "Show opens the group");
 }
 
-/// The Pixel persona's 28 tools all show in the one column of a 1000 pt high window. In lower
+/// The Pixel persona's 29 tools all show in the one column of a 1000 pt high window. In lower
 /// windows the column scrolls: the last tool is reached with the wheel, and a tool chosen by
 /// key is scrolled into view.
 #[test]
@@ -244,7 +244,7 @@ fn every_tool_fits_or_the_column_scrolls_to_it() {
         assert!(view.top() >= laid.middle.top() - 0.5, "{size:?}");
         assert!(view.bottom() <= laid.middle.bottom() + 1.5, "{size:?}");
         let all_in = t.tiles.iter().all(|r| view.contains_rect(*r));
-        if size.1 >= 1000.0 {
+        if size.1 >= 1000.0 || t.content_height <= view.height() {
             assert!(
                 all_in,
                 "{size:?}: tools cut: {:?} in {view:?} (content {})",
@@ -834,9 +834,6 @@ fn persona_dock(persona: Persona, size: (f32, f32)) -> (egui::Context, DockState
         .copied()
         .unwrap_or_default();
     let mut dock = layout::default_dock();
-    if persona == Persona::Export {
-        layout::apply(&mut dock, layout::PanelRequest::ExportPersona(true));
-    }
     run_frames(&ctx, &mut app, &mut dock, size, 10, &mut applied);
     (ctx, dock)
 }
@@ -848,10 +845,15 @@ fn content_width(ctx: &egui::Context, tab: Tab) -> Option<f32> {
 /// The other personas and their open panels fit the dock as the Pixel one does: no group is
 /// cut by the bars, the column is used to its end, every open group other than Layers (and the
 /// long Export panel) shows the whole of its panel, nothing is wider than the dock, and no
-/// group holds more tabs than its strip shows (the Export persona opens the Export panel).
+/// group holds more tabs than its strip shows.
 #[test]
 fn every_persona_fits_the_dock_at_every_window_size() {
     for persona in Persona::ALL {
+        // The Effects persona shows its timeline, Inspector and Library instead of the dock
+        // (`animui::tests::the_effects_layout_fits_docked_and_floating_and_names_its_controls`).
+        if persona == Persona::Effects {
+            continue;
+        }
         for size in SIZES {
             let (ctx, dock) = persona_dock(persona, size);
             let groups = groups_of(&ctx, &dock);
@@ -971,40 +973,18 @@ fn the_free_transform_panel_fits_its_group() {
     }
 }
 
-/// The groups of the main area from the top: tabs and whether folded.
-fn leaves(dock: &DockState<Tab>) -> Vec<(Vec<Tab>, bool)> {
-    dock.main_surface()
-        .iter()
-        .filter_map(|n| match n {
-            egui_dock::Node::Leaf(l) => Some((l.tabs.clone(), l.collapsed)),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The Export persona puts the Export panel in a group of its own at the top (no default group
-/// has room for a fourth title) and folds Color; leaving it gives the arrangement back. An
-/// Export panel the person placed elsewhere only comes to the front.
+/// Export is not a persona: Window > Export and the Show request bring the Export panel into
+/// the dock (opened when hidden) without changing persona, and it can be closed again.
 #[test]
-fn the_export_persona_gets_its_own_group_and_gives_it_back() {
+fn the_export_panel_opens_from_the_window_menu_in_any_persona() {
     let mut dock = layout::default_dock();
-    let before = leaves(&dock);
-    layout::apply(&mut dock, layout::PanelRequest::ExportPersona(true));
-    let now = leaves(&dock);
-    assert_eq!(now[0], (vec![Tab::Export], false), "{now:?}");
-    assert!(is_folded(&dock, Tab::Color));
-    assert_eq!(now.len(), before.len() + 1);
-    layout::apply(&mut dock, layout::PanelRequest::ExportPersona(false));
-    assert_eq!(leaves(&dock), before);
-    // Placed by the person in another group: it stays there.
-    let mut dock = layout::default_dock();
-    layout::apply(&mut dock, layout::PanelRequest::Toggle(Tab::Channels));
+    assert!(!layout::is_open(&dock, Tab::Export));
+    layout::apply(&mut dock, layout::PanelRequest::Show(Tab::Export));
+    assert!(layout::is_open(&dock, Tab::Export));
     layout::apply(&mut dock, layout::PanelRequest::Toggle(Tab::Export));
-    let placed = leaves(&dock);
-    layout::apply(&mut dock, layout::PanelRequest::ExportPersona(true));
-    assert_eq!(leaves(&dock).len(), placed.len());
-    layout::apply(&mut dock, layout::PanelRequest::ExportPersona(false));
-    assert!(layout::is_open(&dock, Tab::Export), "not taken away");
+    assert!(!layout::is_open(&dock, Tab::Export));
+    layout::apply(&mut dock, layout::PanelRequest::Toggle(Tab::Export));
+    assert!(layout::is_open(&dock, Tab::Export));
 }
 
 /// A separator dragged with the pointer moves the groups by as much as the pointer moved, and
@@ -1521,10 +1501,14 @@ fn a_new_curves_adjustment_opens_with_its_settings_in_view() {
         (false, (1920.0, 1200.0)),
         (false, (1280.0, 1000.0)),
         (false, (1280.0, 800.0)),
+        (false, (1280.0, 720.0)),
     ] {
         let ctx = egui::Context::default();
         let mut applied = false;
         let mut app = pixel_demo();
+        // The demo has a selection, so the new adjustment takes it as its mask and the Edit
+        // layer / Edit mask choice shows above the list.
+        assert!(app.doc.selection().is_some(), "the demo has a selection");
         if floating {
             app.settings.layout = crate::floating::UiLayout::Floating;
         }
@@ -1569,6 +1553,10 @@ fn a_new_curves_adjustment_opens_with_its_settings_in_view() {
             .and_then(|id| app.doc.layer(id))
             .map(|l| l.kind);
         assert_eq!(kind, Some(nvp_core::LayerKind::Adjustment));
+        assert!(
+            app.selected.is_some_and(|id| app.doc.mask(id).is_some()),
+            "the new Curves layer took the selection as its mask"
+        );
         let view: egui::Rect = ctx
             .data(|d| d.get_temp(egui::Id::new("test_layer_list_view")))
             .expect("the list was drawn");
@@ -1586,7 +1574,7 @@ fn a_new_curves_adjustment_opens_with_its_settings_in_view() {
         );
         assert!(
             view.expand(0.5).contains_rect(curve),
-            "{at}: the curve box is cut off: box {curve:?}, view {view:?}"
+            "{at}: the curve box is cut off: box {curve:?}, view {view:?}, settings {settings:?}"
         );
         assert!(
             curve.height() >= 96.0,

@@ -29,7 +29,7 @@ pub use develop::{
     Demosaic, Developed, Developer, HighlightMode, NUMBERS, Settings, SharedRaw, ToneMode,
     WhiteBalance, WorkingSpace, develop,
 };
-pub use dng::{Cfa, ColourInfo, RawImage, decode, read_info};
+pub use dng::{Cfa, ColourInfo, GainMap, RawImage, decode, read_info};
 pub use par::set_threads;
 pub use preview::{Preview, extract_preview};
 

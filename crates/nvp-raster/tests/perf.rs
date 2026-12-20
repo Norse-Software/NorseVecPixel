@@ -163,3 +163,68 @@ fn five_k_with_fifteen_hundred_small_shapes() {
         .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits));
     assert!(same, "the two compositors disagree");
 }
+
+/// Remedy R12 of the performance study: how much a fixed piece of foreground work (one thread,
+/// standing in for the interface thread) is slowed by background workers on every core, at
+/// normal priority and lowered by `lower_thread_priority`.
+#[test]
+#[ignore]
+fn background_workers_at_lower_priority_give_way_to_the_foreground() {
+    use nvp_core::Filter;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // 250 x 250 stays below the size where filters use threads, so every job is one thread.
+    let side = 250usize;
+    let px = vec![[0.3f32, 0.5, 0.7, 1.0]; side * side];
+    let blur = Filter::GaussianBlur { radius: 8.0 };
+    let job = |px: &[[f32; 4]]| {
+        for _ in 0..30 {
+            std::hint::black_box(nvp_raster::apply_filter(&blur, px, side, side));
+        }
+    };
+    let timed = |px: &[[f32; 4]]| {
+        let mut best = std::time::Duration::MAX;
+        let mut sum = std::time::Duration::ZERO;
+        for _ in 0..7 {
+            let t = Instant::now();
+            job(px);
+            let e = t.elapsed();
+            best = best.min(e);
+            sum += e;
+        }
+        (best, sum / 7)
+    };
+    let (idle, idle_mean) = timed(&px);
+    println!("foreground job alone: best {idle:?}, mean {idle_mean:?}");
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // Every core at normal priority (before R12), every core lowered, and the automatic count
+    // lowered (after R12).
+    let auto = nvp_raster::default_threads();
+    for (count, lowered) in [(cores, false), (cores, true), (auto, true)] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let workers: Vec<_> = (0..count)
+            .map(|_| {
+                let (stop, px) = (stop.clone(), px.clone());
+                std::thread::spawn(move || {
+                    if lowered {
+                        nvp_raster::lower_thread_priority();
+                    }
+                    while !stop.load(Ordering::Relaxed) {
+                        std::hint::black_box(nvp_raster::apply_filter(&blur, &px, side, side));
+                    }
+                })
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (best, mean) = timed(&px);
+        stop.store(true, Ordering::Relaxed);
+        for w in workers {
+            let _ = w.join();
+        }
+        println!(
+            "with {count} background workers at {} priority: best {best:?}, mean {mean:?} ({:.2}x of alone)",
+            if lowered { "lowered" } else { "normal" },
+            mean.as_secs_f64() / idle_mean.as_secs_f64()
+        );
+    }
+}

@@ -276,6 +276,7 @@ impl Ui {
             }),
             preview: Some((preview, None)),
             subject: what,
+            count: 1,
         })
     }
 

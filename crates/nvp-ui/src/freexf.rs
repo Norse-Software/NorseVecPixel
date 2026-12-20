@@ -15,7 +15,7 @@
 //! Gestures (geometry in `xfbox.rs`): drag inside = move; handle = scale (corners keep the
 //! ratio, Shift free); Alt = scale or skew about the pivot (inside a session Alt never skips
 //! snapping); Ctrl + side handle = skew; outside the box = rotate about the pivot (Shift = 15
-//! degree steps); drag the pivot to place it.
+//! degree steps); drag the pivot to place it (a pivot still in the middle needs Ctrl).
 
 use crate::theme::FieldExt as _;
 use egui::{Key, Modifiers, PointerButton, Response};
@@ -782,7 +782,14 @@ fn grab_at(fx: &FreeXf, xf: Xf, pos: egui::Pos2, mods: Mods) -> Option<Handle> {
     match fx.mode {
         XfMode::Free => {
             let m = fx.matrix();
-            if dist(m.apply(fx.pivot)) <= 8.0 {
+            // A pivot still in the middle of the frame takes a press only with Ctrl held:
+            // a plain drag that starts in the middle moves the frame, as it does everywhere
+            // else inside it. A pivot that was placed elsewhere is grabbed by a plain press.
+            let centred = {
+                let c = fx.rect.center();
+                (fx.pivot.0 - c.0).abs() < 1e-6 && (fx.pivot.1 - c.1).abs() < 1e-6
+            };
+            if dist(m.apply(fx.pivot)) <= 8.0 && (!centred || mods.ctrl) {
                 return Some(Handle::Pivot);
             }
             Some(match xfbox::hit_mods(fx.rect, m, pos, &xf, mods) {
@@ -910,7 +917,9 @@ fn handle_pointer(response: &Response, ui: &egui::Ui, app: &mut Ui, xf: Xf) -> b
             };
             let frame_box = fx.rect.transformed_bounds(m0);
             let (c0, mesh0, free) = (fx.corners, fx.mesh.clone(), fx.mode == XfMode::Free);
-            let snap = (free && handle == Handle::Move && app.settings.aids.snap.on)
+            let snap = (free
+                && matches!(handle, Handle::Move | Handle::Scale { .. })
+                && app.settings.aids.snap.on)
                 .then(|| (frame_box, app.build_snap_targets(&ids)));
             if let Some(fx) = app.free_xf.as_mut() {
                 fx.drag = Some(Drag {
@@ -961,7 +970,28 @@ fn handle_pointer(response: &Response, ui: &egui::Ui, app: &mut Ui, xf: Xf) -> b
                 }
             }
         } else {
-            if let Some((b0, targets)) = &d.snap {
+            if let (Some((_, targets)), Handle::Scale { hx, hy }) = (&d.snap, d.handle)
+                && !mods.alt
+            {
+                // A handle snaps to lines (canvas edges and middle, guides, other layers) when
+                // the frame is not turned or skewed.
+                let tol = crate::snap::TOLERANCE_PX / xf.zoom.max(1e-3);
+                let (p, hx_line, hy_line) = xfbox::snap_scale_at(
+                    targets,
+                    d.m0,
+                    fx.rect,
+                    (hx, hy),
+                    d.grab,
+                    at,
+                    tol,
+                    mods.shift,
+                );
+                at = p;
+                let mut h = crate::snap::Hits::default();
+                h.xs.extend(hx_line);
+                h.ys.extend(hy_line);
+                hits = Some(h);
+            } else if let Some((b0, targets)) = &d.snap {
                 let (dx, dy) = (at.0 - d.grab.0, at.1 - d.grab.1);
                 let moved = Rect {
                     x0: b0.x0 + dx,
@@ -1665,6 +1695,37 @@ mod tests {
     }
 
     #[test]
+    fn a_press_on_the_centred_pivot_moves_the_frame_unless_ctrl_is_held() {
+        let mut ui = Ui::new();
+        shape(&mut ui, 10.0, 20.0, 50.0, 60.0);
+        ui.begin_free_transform(None).unwrap();
+        let xf = Xf {
+            center: egui::pos2(200.0, 200.0),
+            zoom: 4.0,
+            rotation: 0.0,
+            doc_size: (100.0, 100.0),
+        };
+        let fx = ui.free_xf.as_ref().unwrap();
+        let at = |fx: &FreeXf| {
+            let p = fx.matrix().apply(fx.pivot);
+            xf.to_screen(p.0, p.1)
+        };
+        let mid = at(fx);
+        let plain = Mods::default();
+        assert_eq!(grab_at(fx, xf, mid, plain), Some(Handle::Move));
+        let ctrl = Mods {
+            ctrl: true,
+            ..plain
+        };
+        assert_eq!(grab_at(fx, xf, mid, ctrl), Some(Handle::Pivot));
+        // A pivot put on a corner is taken by a plain press.
+        ui.set_free_anchor(-1, -1);
+        let fx = ui.free_xf.as_ref().unwrap();
+        let corner = at(fx);
+        assert_eq!(grab_at(fx, xf, corner, plain), Some(Handle::Pivot));
+    }
+
+    #[test]
     fn starting_and_cancelling_leaves_the_document_clean() {
         let mut ui = Ui::new();
         shape(&mut ui, 10.0, 20.0, 50.0, 60.0);
@@ -1778,7 +1839,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_is_transformed_through_its_own_transform() {
+    fn a_group_is_transformed_by_handing_the_transform_to_its_children() {
         let mut ui = Ui::new();
         let a = shape(&mut ui, 0.0, 0.0, 20.0, 20.0);
         let b = shape(&mut ui, 40.0, 0.0, 60.0, 20.0);
@@ -1794,8 +1855,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert!((ui.doc.layer(g).unwrap().transform.rotation_degrees() - 90.0).abs() < 1e-3);
-        // The children are untouched, the group carries them.
+        // The turn is handed down to the shapes (baked into their paths, so they stay sharp);
+        // the group keeps no transform of its own.
+        assert!(ui.doc.layer(g).unwrap().transform.is_identity());
+        assert!(ui.doc.vector(b).is_some());
         let bb = bounds(&ui, b);
         assert!(near(bb.x1 - bb.x0, 20.0, 1.0));
         assert!(bb.y0 > 15.0, "turned below the middle: {bb:?}");

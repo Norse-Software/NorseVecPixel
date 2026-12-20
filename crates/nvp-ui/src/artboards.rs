@@ -1389,6 +1389,7 @@ mod tests {
                 xs: vec![500.0],
                 ys: vec![300.0],
                 grid: None,
+                spacing: None,
             },
         };
         // Drawing a new one from (100,100): the far corner snaps to the guide lines.

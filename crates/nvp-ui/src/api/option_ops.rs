@@ -10,15 +10,29 @@ pub static SPECS: &[Spec] = &[
     Spec {
         name: "quick_mask_options",
         group: Group::View,
-        summary: "Choose what the red quick mask overlay covers.",
+        summary: "Choose what the red quick mask overlay covers and whether closed loops fill.",
         help: "With protected: false (the default) red covers what is selected; with true it \
                covers what is NOT selected (the protected areas). It only changes how the mask \
-               is shown, never the selection. Works whether or not quick mask mode is on.",
-        params: &[Param::req(
-            "protected",
-            Ty::Bool,
-            "true shows the unselected (protected) areas in red, false shows the selected ones.",
-        )],
+               is shown, never the selection. fill_loops (on by default) makes a quick mask \
+               stroke that ends back near its start also fill its inside (clear it when \
+               erasing); quick_mask_stroke judges this in canvas pixels as if the view were at \
+               100 %: the stroke must be at least 120 px long, enclose about 40 x 40 px and \
+               end within 24 px plus the brush radius of its start. Settings left out keep \
+               their value. Works whether or not quick mask mode is on.",
+        params: &[
+            Param::opt(
+                "protected",
+                Ty::Bool,
+                "true shows the unselected (protected) areas in red, false shows the selected \
+                 ones.",
+            ),
+            Param::opt(
+                "fill_loops",
+                Ty::Bool,
+                "true: a stroke that closes a loop also fills its inside; false: strokes only \
+                 paint where the brush goes.",
+            ),
+        ],
         needs_doc: false,
         changes_doc: false,
         destructive: false,
@@ -80,10 +94,18 @@ fn channel_show(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
 }
 
 fn quick_mask_options(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
-    ui.quick_protect = a.flag("protected").unwrap_or(false);
-    Ok(Out::json(
-        json!({"ok": true, "protected": ui.quick_protect, "quick_mask": ui.in_quick_mask()}),
-    ))
+    if let Some(p) = a.flag("protected") {
+        ui.quick_protect = p;
+    }
+    if let Some(f) = a.flag("fill_loops") {
+        ui.quick_loop_fill = f;
+    }
+    Ok(Out::json(json!({
+        "ok": true,
+        "protected": ui.quick_protect,
+        "fill_loops": ui.quick_loop_fill,
+        "quick_mask": ui.in_quick_mask(),
+    })))
 }
 
 fn comp_update_visibility(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {

@@ -15,7 +15,7 @@ Free Transform puts one frame around what you want to change: the selected layer
 - Hold `Alt` while scaling to scale about the pivot instead of the opposite side. Inside Free Transform `Alt` does not switch snapping off.
 - `Ctrl` + drag a **side** handle slants (skews) the frame along that side; with `Alt` about the pivot.
 - Drag the **rotation knob** (the round knob on a short stalk above the middle of the top side; it turns with the frame) or anywhere **outside** the frame to turn it about the pivot. Where a press would turn the frame the pointer becomes a curved double arrow, and while you turn a small label next to the pointer shows the angle (for example 37.5°). Hold `Shift` for 15 degree steps or `Shift+Ctrl` for 45 degree steps; the steps are angles of the frame (0, 15, 30 ...), not of the drag. The square in the middle of the top side still scales.
-- The **pivot** is the small circle with a cross. Drag it anywhere, or click one of the nine squares of the reference grid in the options bar to put it on a corner, a side or the middle.
+- The **pivot** is the small circle with a cross. Drag it anywhere (while it sits in the middle of the frame a plain drag from there moves the frame; hold `Ctrl` to take the pivot), or click one of the nine squares of the reference grid in the options bar to put it on a corner, a side or the middle.
 - The arrow keys move the frame by one pixel (`Shift`: ten).
 
 ## Numbers

@@ -8,22 +8,25 @@
 <p align="center">
   <b>Vector, pixel and layout work in one GPU-accelerated editor for Linux.</b><br>
   Written in Rust. MIT licensed. Made by Norse Software.<br>
-  <sub>Version 26.12.2-alpha</sub>
+  <sub>Version 26.12.4-alpha</sub>
 </p>
 
 ![The Norse Vecpixel window in the floating layout and the dark Rose look: a festival poster with an aurora made of blurred vector ribbons, a glowing moon, mountain ridges and a title with a gradient overlay and outer glow fills the canvas, while the tools, the options bar, the Colour, Layers and Transform panels and the document tab float over it as cards.](docs/media/hero-rose-dark.png)
 
 ## Why Norse Vecpixel
 
-- **One document, three ways of working.** Switch between the Vector, Pixel and Layout personas
-  (plus Export) without converting anything: shapes, text, pictures, tables and live
-  filters live side by side in the same layer tree.
+- **One document, four ways of working.** Switch between the Vector, Pixel, Layout and Effects
+  personas without converting anything: shapes, text, pictures, tables, live filters and
+  animation keys live side by side in the same layer tree.
 - **Non-destructive by default.** Layer styles, adjustment layers, live filter layers, masks,
   smart objects, warps and fill layers are settings you can change later, not baked pixels.
 - **Sharp at every zoom.** Shapes and text are drawn again for the screen at the zoom you look at,
   so a curve is as crisp at 3000 % as at 100 %.
 - **Deep colour.** 8, 16 and 32-bit floating point documents, ICC colour management, soft
   proofing, CMYK output and print-ready PDF.
+- **Motion and memes too.** Animate any layer on a timeline and render it to video through a
+  queue, or make a captioned meme or sticker from a template: both are ordinary documents, so
+  nothing is baked.
 - **Built to be automated.** Every feature is a named command: an agent can drive the running
   program over MCP, and a headless mode renders and edits documents on servers and in CI.
 - **Yours.** No account, no telemetry, no background network traffic. AI features are optional and
@@ -115,6 +118,10 @@ The pictures in this file show the floating layout in Rose and Navy.
 - A per-document choice of how colours blend: on sRGB values, like web browsers and most editors
   (the default for new 8 and 16-bit documents and for opened pictures), or in linear light
   (always for 32-bit documents).
+- **Scene colour** for 32-bit documents: working spaces (sRGB linear, ACEScg, Rec. 2020 linear),
+  view transforms (Standard, Filmic, Rec. 709, and a PQ preview) on the screen and in picture and
+  video export, and a colour transform filter. The view is not an undo step. No external
+  colour-config files are read.
 - ICC profiles on import and export, greyscale, CMYK and Lab colour modes as output intents, soft
   proofing with a gamut warning, a monitor profile, Lab and LCh pickers with Delta E.
 
@@ -135,9 +142,91 @@ The pictures in this file show the floating layout in Rose and Navy.
   poured into a shape.
 - Tables, picture frames, pages with master pages, facing pages and numbering sections, fields,
   tables of contents, indexes and footnotes.
+- **Data merge**: one document plus a CSV, TSV or JSON file makes one page, PDF or PNG per record
+  (`{Column}` placeholders in text and in picture-frame names), or one multi-page PDF. Document
+  variables (`{var:Name}`) work beside the page fields.
+- A **preflight** window lists missing fonts, low-resolution pictures, overset text, missing bleed
+  and colour problems, with a click to the layer. **Printer sheets** (2-up, saddle-stitch booklet)
+  are written as vector pages, and **Package** collects the document, the fonts whose licences allow
+  it, the pictures and a report into a folder or zip.
+
+### Motion graphics (the Effects persona)
+
+![The Effects persona in the floating layout and the Navy look: the viewer shows a title that has sprung in, a glowing ring and three dots, with the timeline along the bottom (transport, frame rate, a ruler with the work area and layer rows with keys) and the Inspector and Library at the right.](docs/media/effects-timeline-navy.png)
+
+![Three seconds of the same piece in a loop: a ring grows and fades in, the title springs up, the subtitle glides in and three dots pop in one after the other.](docs/media/hero-motion-navy.gif)
+
+- A timeline along the bottom with a ruler, a playhead and a work area, one row per layer, a
+  stopwatch and a key diamond per property. Familiar keys: Space plays, `,` and `.` step a frame,
+  `J` and `K` jump between keys, `P`, `S`, `R`, `T` and `A` show one property, `F9` is an easy
+  ease. The Inspector and Library keep the first steps simple (ready-made animations such as glide
+  in, pop in, bounce in, spring pop, draw on and typewriter).
+- Anything can have keys: position, scale, rotation, opacity, the settings of live filters,
+  adjustments and layer effects, shape colours, trim and repeater values, mask shapes and text
+  sizes and colours. Per-letter text animators, track mattes, animated masks, path morphing and
+  auto-orient along a motion path are there too.
+- A graph editor (Pro) with value and speed views, a library of more than 25 named eases (back, spring,
+  bounce ...) and curved motion paths with handles on the canvas.
+- Frame-by-frame drawing with cels and onion skin, a clock of its own per layer or group (speed,
+  reverse, loop, freeze, time remap), precomps and markers.
+- Playback keeps time by skipping frames, and a RAM preview keeps drawn frames in memory as a
+  rolling window that is filled in the background.
+- Keys are saved in the `.nvp` file; moving the playhead is never an undo step.
+
+![A 3D scene in the Effects persona and the Navy look: five coloured cards turned in 3D space seen through an orbiting camera, with the Inspector at the right.](docs/media/effects-3d-navy.png)
+
+- **3D layers, cameras and lights.** Any layer can be turned and placed in 3D space and is seen
+  through a camera layer (position, point of interest, zoom, depth of field); ambient, parallel,
+  point and spot lights shade layers that take light. A layer at depth zero looks exactly as in 2D.
+  **Motion blur** (shutter angle and phase, up to 16 samples) works for 2D and 3D layers.
+
+![The Library's template gallery beside a title made from the Clean title template in the Effects persona and the Navy look.](docs/media/effects-templates-navy.png)
+
+- **Animation templates.** A gallery of 15 built-in templates (titles, lower thirds, wipes, logo
+  reveals, a quote, a countdown, a slideshow) with settings for text, colours, pictures and length;
+  save your own document as a template. Ten small example animations are in
+  [examples/effects](examples/effects/README.md).
+
+![A title with clouds, a wave warp, a particle emitter and an old-screen effect from the effects library, in the Effects persona and the Rose look.](docs/media/effects-library-rose.png)
+
+- **Effects library.** Transitions (dissolve, wipes, slide, zoom, fold away), generators (colour
+  ramp, clouds, cells, rays, grids), keys (colour screen, brightness, colour range, matte choke),
+  distortions (displace, wave warp, colour fringe, old screen, print dots) and a particle emitter
+  that is simulated from a seed, so it plays back the same every time. They are live filter layers
+  you can key like any other setting.
+- **Lottie and animated SVG.** Export and import Lottie JSON (shapes, gradients, trim, masks,
+  mattes, text as shapes) and export an animated SVG with CSS keyframes. Only the program's own
+  files have been tried against these, not other players.
+- **Sound and video.** Sound clips sit on the timeline with waveforms and are mixed into the file
+  you render; see Output below.
+
+### Memes and stickers
+
+![A meme made from the Top and bottom template in the Layout persona: placeholder art in a picture frame and two heavy capital captions with a black outline that shrink to fit their boxes.](docs/media/meme-rose.png)
+
+![The Meme window beside a meme in the Navy look: layout buttons, one field per caption, the caption look chips and a button to save the document as a template.](docs/media/meme-window-navy.png)
+
+- New Document (category Meme) offers 14 layouts (top and bottom, caption bars, grids, a four-step ladder,
+  labels, a speech bubble, a comic strip, before and after, subtitles). They are layouts with
+  simple placeholder art: you bring the pictures.
+- Captions are fixed text frames that **shrink to fit**: the words are drawn at the largest size at
+  which they show whole without breaking a word, and the outline stays in proportion. Seven caption
+  looks (Classic, Condensed, Headline, Bar, Subtitle, Comic, Plain) restyle every caption at once;
+  the fonts for them (Anton, Oswald, Bebas Neue, Comic Neue, all under the SIL Open Font Licence)
+  are part of the program.
+- A **Sticker outline** live filter adds a die-cut border (two rings, round or hard corners) behind
+  any layer.
+- **Share presets** write the picture the way a chat, a social network or a sticker pack expects it
+  and search for the best quality under the file size limit; Copy Meme puts it on the clipboard.
+  The numbers in the presets are defaults you should check against the service's current rules
+  (see [docs/MEMES.md](docs/MEMES.md)).
 
 ### Photo and RAW
 
+- **Merge Pictures** (Layer menu): HDR from exposure brackets with ghost removal, focus stacking,
+  image stacks (mean, median, sigma-clipped and more), panoramas (flat or cylindrical) and
+  automatic alignment of layers. Tried with generated pictures; few real photographs have been
+  through it.
 - A RAW develop window for DNG files (white balance, exposure, filmic tone curve, highlight
   reconstruction, noise reduction, sharpening, lens vignetting, straighten and crop) that develops
   into a 16-bit or 32-bit document and remembers its settings for a re-develop.
@@ -153,14 +242,24 @@ The pictures in this file show the floating layout in Rose and Navy.
 - **SVG** in and out with editable shapes, groups, text, symbols, markers, masks and filters
   (`.svgz` too).
 - **PSD** read and write with layers, groups, masks, clipping and styles; **OpenRaster** read and
-  write; `.kra` files open flattened.
-- PNG (also indexed), JPEG, WebP, TIFF (8, 16, 32-bit and CMYK), EXR and HDR.
-- An Export persona with slices, presets (format, scale, suffix) and one-click export of
+  write; `.kra` (with its paint layers, groups and masks) and `.xcf` files open with their layers.
+- **PDF** also opens, with one artboard per page and editable shapes, text and clip masks.
+  **EPS**, PostScript and `.ai` files without a PDF part (a restricted interpreter that cannot touch
+  your files) and ASCII **DXF** drawings open as editable shapes. Animated GIF, APNG and WebP open
+  with one layer per frame; JPEG XL opens and saves.
+- PNG (also indexed), JPEG, WebP, AVIF (write only), TIFF (8, 16, 32-bit and CMYK), EXR and HDR.
+- **Video and animation** (File > Render Queue, or Render in the timeline): PNG, TIFF and EXR
+  sequences, animated GIF, APNG and WebP, ProRes 4444 with alpha, and AV1 in MP4, WebM or Matroska
+  (alpha in WebM and Matroska is carried as a second stream that few players show yet). Timeline
+  sound (WAV, FLAC, Ogg Vorbis, MP3) is mixed into the file. H.264 and HEVC are never built in:
+  they work only through the graphics card's own encoder or an `ffmpeg` you installed. See
+  [docs/VIDEO_EXPORT.md](docs/VIDEO_EXPORT.md).
+- An Export panel (Window > Export) with slices, presets (format, scale, suffix) and one-click export of
   everything; artboards export to separate files.
 
 ### Automation
 
-**Agent API (MCP).** About 300 named commands cover what the menus and tools do. Switch it on in
+**Agent API (MCP).** More than 300 named commands cover what the menus and tools do. Switch it on in
 **Edit > Preferences > Agents**, then give an MCP client:
 
 ```json
@@ -179,8 +278,14 @@ norsevecpixel --run steps.json --allow-dir /work      # a list of commands
 norsevecpixel --render poster.nvp poster.pdf          # convert any document
 ```
 
+**Scripts.** Window > Plugins > Scripts runs small JSON scripts (variables, loops, conditions and
+any named command) as one undo step, with a Stop button and limits on time and memory. Scripts and
+plugins may only use the command groups you tick.
+
 **Plugins.** Sandboxed WebAssembly plugins add pixel filters, menu commands, file formats and AI
-services; they have no direct file or network access. AI-provider plugins can send requests only through
+services; they have no direct file or network access. Plugin interface version 2 lets a command read
+pixels, the selection and layer contents and answer with named commands, under permissions you
+tick per plugin. AI-provider plugins can send requests only through
 the program, and only to hosts you have allowed. A Rust SDK with examples is in [sdk/](sdk/).
 
 **Macros and batch.** Record macros, share them as files and run them over a folder of pictures.
@@ -215,29 +320,54 @@ most of it is covered by automated tests (including GPU output compared pixel by
 reference compositor), but much of it has seen little use with a real mouse, pen and real-world
 files yet.
 
+What is **checked**: automated tests cover the document model, file readers and writers (including
+damaged and hostile files), the colour maths, the animation model and every renderer against the
+reference compositor. The pictures and GIFs in this file are made by driving the real program in a
+headless window session. What is **not**: the newest features (the Effects timeline, the render
+queue, memes, data merge and the new import formats) have been driven with scripted input but have
+had little use by people with a real mouse and pen, and none of the video files has been played in
+many players.
+
+Some measured numbers (release build, an NVIDIA RTX 5080, from the project's own notes; your machine
+will differ): playback of a 1080p document with 100 layers composes a frame in about 3.3 ms, or
+0.4 to 3 ms when only some layers move; the render queue composes and reads back about 2400 frames per second of
+1080p on the card (about 190 as ProRes 4444, about 66 as GIF, 1160 as PNG files, about
+10 as AV1 with the built-in encoder). Live filters cost 0.03 to 0.04 ms a pass at 1080p for the simple
+kinds.
+
 Known limits in this release:
 
-- Linux only, English only. Packaged as an AppImage for x86_64.
+- Linux only. Packaged as an AppImage for x86_64. The interface is in English; a Norwegian
+  translation and a mirrored right-to-left layout exist as groundwork, so many strings are still
+  English.
 - Tested on NVIDIA and on software Vulkan (llvmpipe); AMD and Intel GPUs have not been tried.
+- AV1 with alpha, the ProRes writer and sound playback have not been checked in other players or on
+  other sound devices. Graphics-card video encoders have been tried on one card only.
+- Animations have no expressions yet, and video clips cannot be placed as layers on the
+  timeline (sound can). 3D layers are flat pictures in 3D space (one shade per layer, no shadows). Fresh PDF/EPS/DXF imports cover the common cases, not every feature of those formats.
+- The meme share presets and sticker sizes are defaults from published rules that change; check
+  them before you rely on them.
 - PDF/X and PDF/A files follow our reading of the standards; they have not been validated by an
   independent checker yet.
 - The RAW develop has been tested with generated DNG files; few real camera DNGs have been through
   it. Proprietary RAW formats show only their embedded preview.
-- Graphics tablets work on Wayland compositors with the tablet protocol; X11 tablets act as a
-  mouse.
+- Graphics tablets work on Wayland compositors with the tablet protocol; X11 pen support, pad
+  buttons and touch gestures exist but have not been tried on real hardware.
+- Packaging: only the AppImage is built. Recipes for Flatpak, deb, rpm, Arch and Nix are in
+  [packaging/](packaging/README.md) and pass a consistency check, but none has been built yet.
 - File formats can change before 1.0; we aim to keep older `.nvp` files opening, but cannot promise it yet.
 
 Bug reports and files that do not open are very welcome (see Contributing).
 
 ## Install
 
-**AppImage.** Download `NorseVecpixel-26.12.2-alpha-x86_64.AppImage` and `SHA256SUMS` from the
+**AppImage.** Download `NorseVecpixel-26.12.4-alpha-x86_64.AppImage` and `SHA256SUMS` from the
 [Releases](https://github.com/Norse-Software/NorseVecPixel/releases) page into one folder, then:
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS   # must print "NorseVecpixel-...AppImage: OK"
-chmod +x NorseVecpixel-26.12.2-alpha-x86_64.AppImage
-./NorseVecpixel-26.12.2-alpha-x86_64.AppImage
+chmod +x NorseVecpixel-26.12.4-alpha-x86_64.AppImage
+./NorseVecpixel-26.12.4-alpha-x86_64.AppImage
 ```
 
 `sha256sum -c` compares the file you downloaded with the checksum published next to it, so a broken
@@ -299,6 +429,11 @@ bash tools/podman/build-appimage.sh   # the release AppImage, built in an Ubuntu
 
 - [Agent API commands](docs/API.md) and [headless mode](docs/HEADLESS.md)
 - [Plugins](docs/PLUGINS.md) and the [plugin SDK](sdk/)
+- [Video export, the render queue and timeline sound](docs/VIDEO_EXPORT.md)
+- [Memes: template format, caption fit and looks](docs/MEMES.md)
+- [Animation templates](docs/TEMPLATES.md)
+- [Release notes for 26.12.4-alpha](docs/RELEASE_NOTES_26.12.4-alpha.md)
+- [Translating the interface](docs/LOCALISATION.md)
 - [Updates and versions](docs/UPDATES.md)
 - [Process-isolated file readers](docs/ISOLATION.md)
 - [Where the algorithms come from](docs/PROVENANCE.md)
@@ -334,6 +469,6 @@ tour.
 
 ## Versioning
 
-Versions are `YEAR.MONTH.N` with an optional tag: `26.11.1-alpha` is the first release of
-November 2026, an alpha. Releases are tagged `v26.11.1-alpha`. The version is set in one place,
+Versions are `YEAR.MONTH.N` with an optional tag: `26.12.4-alpha` is the fourth release of
+December 2026, an alpha. Releases are tagged `v26.12.4-alpha`. The version is set in one place,
 `Cargo.toml`.

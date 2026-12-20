@@ -10,16 +10,22 @@ static THREADS: AtomicUsize = AtomicUsize::new(0);
 /// Below this many items the calling thread does everything.
 const MIN_ITEMS: usize = 1 << 16;
 
-/// Sets how many threads the develop pipeline may use (0 = all cores).
+/// Sets how many threads the develop pipeline may use (0 = automatic: all cores but two, at
+/// least one; the same rule as the program's other pixel work).
 pub fn set_threads(n: usize) {
     THREADS.store(n, Ordering::Relaxed);
 }
 
 fn threads() -> usize {
     match THREADS.load(Ordering::Relaxed) {
-        0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+        0 => automatic(std::thread::available_parallelism().map_or(1, |n| n.get())),
         n => n,
     }
+}
+
+/// Two cores are left for the interface thread and the desktop, never fewer than one thread.
+fn automatic(cores: usize) -> usize {
+    cores.saturating_sub(2).max(1)
 }
 
 /// Runs `f(row index, row)` over all rows of `buf` (rows of `row_len` items) on several threads.
@@ -64,4 +70,14 @@ pub fn rows<T: Send>(buf: &mut [T], row_len: usize, f: impl Fn(usize, &mut [T]) 
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_automatic_count_leaves_two_cores_free() {
+        assert_eq!(super::automatic(16), 14);
+        assert_eq!(super::automatic(2), 1);
+        assert_eq!(super::automatic(1), 1);
+    }
 }

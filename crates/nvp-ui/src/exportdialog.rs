@@ -7,7 +7,7 @@
 //! channel, indexed colour, the PDF standard and profile, SVG precision) sit under a collapsed
 //! "Advanced" section.
 //!
-//! The window's choices only change how File > Export writes this one file; the Export persona's
+//! The window's choices only change how File > Export writes this one file; the Export panel's
 //! presets (`nvp_core::ExportSetup`) and the agent API's `file_export` are separate.
 
 use std::path::{Path, PathBuf};
@@ -57,10 +57,13 @@ pub enum DialogFormat {
     Svg,
     Exr,
     Hdr,
+    Gif,
+    Avif,
+    Jxl,
 }
 
 impl DialogFormat {
-    pub const ALL: [DialogFormat; 8] = [
+    pub const ALL: [DialogFormat; 11] = [
         DialogFormat::Png,
         DialogFormat::Jpeg,
         DialogFormat::WebP,
@@ -69,11 +72,17 @@ impl DialogFormat {
         DialogFormat::Svg,
         DialogFormat::Exr,
         DialogFormat::Hdr,
+        DialogFormat::Gif,
+        DialogFormat::Avif,
+        DialogFormat::Jxl,
     ];
     /// The common formats, shown as a segmented control; the others are under "More".
     pub const COMMON: [DialogFormat; 4] = DialogFormat::PICTURES;
     /// The formats under "More".
-    pub const RARE: [DialogFormat; 4] = [
+    pub const RARE: [DialogFormat; 7] = [
+        DialogFormat::Gif,
+        DialogFormat::Avif,
+        DialogFormat::Jxl,
         DialogFormat::Pdf,
         DialogFormat::Svg,
         DialogFormat::Exr,
@@ -98,6 +107,9 @@ impl DialogFormat {
             "svg" | "svgz" => DialogFormat::Svg,
             "exr" => DialogFormat::Exr,
             "hdr" => DialogFormat::Hdr,
+            "gif" => DialogFormat::Gif,
+            "avif" => DialogFormat::Avif,
+            "jxl" => DialogFormat::Jxl,
             _ => return None,
         })
     }
@@ -112,6 +124,9 @@ impl DialogFormat {
             DialogFormat::Svg => "svg",
             DialogFormat::Exr => "exr",
             DialogFormat::Hdr => "hdr",
+            DialogFormat::Gif => "gif",
+            DialogFormat::Avif => "avif",
+            DialogFormat::Jxl => "jxl",
         }
     }
 
@@ -125,6 +140,9 @@ impl DialogFormat {
             DialogFormat::Svg => "SVG",
             DialogFormat::Exr => "OpenEXR",
             DialogFormat::Hdr => "Radiance HDR",
+            DialogFormat::Gif => "GIF (also animated)",
+            DialogFormat::Avif => "AVIF",
+            DialogFormat::Jxl => "JPEG XL",
         }
     }
 
@@ -163,6 +181,15 @@ impl DialogFormat {
             DialogFormat::Hdr => {
                 "For HDR lighting such as environment maps: 32-bit floating point, no transparency."
             }
+            DialogFormat::Gif => {
+                "For simple animations and old programs: at most 256 colours per frame, pixels are either see-through or not. Can play the layers as an animation."
+            }
+            DialogFormat::Avif => {
+                "Modern web format with very small files for photos, transparency kept. Saved with some loss; older programs cannot open it."
+            }
+            DialogFormat::Jxl => {
+                "Modern format saved without loss, 8 or 16 bits, transparency kept. Smaller than PNG for photos; not every program opens it yet."
+            }
         }
     }
 
@@ -175,6 +202,9 @@ impl DialogFormat {
             DialogFormat::Tiff => ExportFormat::Tiff,
             DialogFormat::Exr => ExportFormat::Exr,
             DialogFormat::Hdr => ExportFormat::Hdr,
+            DialogFormat::Gif => ExportFormat::Gif,
+            DialogFormat::Avif => ExportFormat::Avif,
+            DialogFormat::Jxl => ExportFormat::Jxl,
             DialogFormat::Pdf | DialogFormat::Svg => return None,
         })
     }
@@ -420,12 +450,21 @@ impl Ui {
     /// they are now.
     pub fn export_options_for(&self, path: &Path) -> ExportOptions {
         let mut options = self.export_options.clone();
+        // Only GIF and PNG (as APNG) play the layers as an animation.
+        if !matches!(
+            ExportFormat::from_path(path),
+            Some(ExportFormat::Gif | ExportFormat::Png)
+        ) {
+            options.animation = None;
+        }
         if ExportFormat::from_path(path) != Some(ExportFormat::Png) {
             options.indexed = None;
         } else if let Some(ix) = &mut options.indexed {
             ix.palette = (!self.doc.palette().is_empty()).then(|| self.doc.palette().clone());
             ix.dither = self.indexed.settings.dither();
         }
+        // A 32-bit document's pictures are written as its view shows them.
+        options.display = self.doc.scene_view();
         options
     }
 
@@ -572,6 +611,10 @@ impl Ui {
     fn export_estimate_request(&self) -> Option<exportsize::Request> {
         let path = self.export_dialog.as_deref()?;
         let format = DialogFormat::of_path(path)?.picture()?;
+        // An animation's size depends on all its frames: no estimate from one picture.
+        if self.export_options_for(path).animation.is_some() {
+            return None;
+        }
         let source = self.export_ui.source.clone()?;
         Some(exportsize::Request {
             source,
@@ -909,6 +952,18 @@ pub fn estimate_text(app: &Ui, format: DialogFormat, artboards: bool) -> (String
                 .into(),
         );
     }
+    if !artboards
+        && app
+            .export_dialog
+            .as_deref()
+            .is_some_and(|p| app.export_options_for(p).animation.is_some())
+    {
+        return (
+            "Not available".into(),
+            "An animation's size depends on all its frames; it is known once the file is written."
+                .into(),
+        );
+    }
     let st = &app.export_ui;
     let busy = if st.calculating { "Updating…" } else { "" };
     match &st.shown {
@@ -1008,7 +1063,10 @@ fn picture_advanced(ui: &mut egui::Ui, app: &mut Ui, format: DialogFormat) {
         _ => {}
     }
     let can_32 = format == DialogFormat::Tiff;
-    let can_16 = matches!(format, DialogFormat::Png | DialogFormat::Tiff);
+    let can_16 = matches!(
+        format,
+        DialogFormat::Png | DialogFormat::Tiff | DialogFormat::Jxl
+    );
     if can_16 || can_32 {
         row(ui, "Bits", |ui| {
             ui.vertical(|ui| {
@@ -1081,6 +1139,16 @@ fn svg_advanced(ui: &mut egui::Ui, app: &mut Ui) {
         ui.checkbox(&mut app.svg_options.include_hidden, "Include hidden layers");
     });
     hint(ui, "They are written marked as not displayed.");
+    if !app.doc.anim().is_empty() {
+        row(ui, "Animation", |ui| {
+            ui.checkbox(&mut app.svg_options.animate, "Animate (CSS)");
+        });
+        hint(
+            ui,
+            "Moves, turns, scales, fades and shows layers as on the timeline; other animated \
+             settings are written as they are at the start.",
+        );
+    }
 }
 
 /// The window. Shown while `Ui::export_dialog` holds a file name.
@@ -1348,6 +1416,15 @@ fn basics(
             );
         }
         f => {
+            if !artboards {
+                animation_row(ui, app, f);
+            }
+            if app.export_options.animation.is_some()
+                && matches!(f, DialogFormat::Gif | DialogFormat::Png)
+                && !artboards
+            {
+                return;
+            }
             size_rows(ui, app, artboards);
             quality_row(ui, app, f);
             background_row(ui, app, f);
@@ -1491,9 +1568,60 @@ fn size_rows(ui: &mut egui::Ui, app: &mut Ui, artboards: bool) {
     }
 }
 
+/// GIF and PNG: write the visible top-level layers as the frames of an animation (PNG as APNG),
+/// with the delay for frames whose layer name has none and how often it plays.
+fn animation_row(ui: &mut egui::Ui, app: &mut Ui, format: DialogFormat) {
+    if !matches!(format, DialogFormat::Gif | DialogFormat::Png) {
+        return;
+    }
+    let frames = nvp_io::animation::frame_layers(&app.doc).len();
+    row(ui, "Animation", |ui| {
+        let mut on = app.export_options.animation.is_some();
+        if ui
+            .checkbox(&mut on, "Play the layers as frames")
+            .on_hover_text(
+                "Every visible top-level layer is one frame, the bottom layer first. PNG files become animated PNG (APNG).",
+            )
+            .changed()
+        {
+            app.export_ui.edited();
+            app.export_options.animation = on.then(Default::default);
+        }
+    });
+    let Some(anim) = &mut app.export_options.animation else {
+        return;
+    };
+    row(ui, "Frame delay", |ui| {
+        ui.add_field(
+            egui::DragValue::new(&mut anim.delay_ms)
+                .range(10..=nvp_io::animation::MAX_DELAY_MS)
+                .speed(5.0)
+                .suffix(" ms"),
+        )
+        .named("Frame delay");
+        ui.label("plays");
+        let mut loops = u32::from(anim.loops);
+        ui.add_field(egui::DragValue::new(&mut loops).range(0..=1000).speed(0.2))
+            .named("Times played");
+        anim.loops = loops.min(u32::from(u16::MAX)) as u16;
+        ui.weak(if anim.loops == 0 {
+            "(forever)"
+        } else {
+            "times"
+        });
+    });
+    hint(
+        ui,
+        &format!(
+            "{frames} frame{} at the canvas size. A layer named with a delay such as \"(80 ms)\" keeps it (opened animations name their layers so); the others get the delay above.",
+            if frames == 1 { "" } else { "s" }
+        ),
+    );
+}
+
 fn quality_row(ui: &mut egui::Ui, app: &mut Ui, format: DialogFormat) {
     match format {
-        DialogFormat::Jpeg => {
+        DialogFormat::Jpeg | DialogFormat::Avif => {
             row(ui, "Quality", |ui| {
                 let mut q = u32::from(app.export_options.jpeg_quality);
                 let r = ui
@@ -1512,6 +1640,11 @@ fn quality_row(ui: &mut egui::Ui, app: &mut Ui, format: DialogFormat) {
         DialogFormat::Exr | DialogFormat::Hdr => {
             row(ui, "Quality", |ui| {
                 ui.weak("Floating point: every value is kept");
+            });
+        }
+        DialogFormat::Gif => {
+            row(ui, "Quality", |ui| {
+                ui.weak("At most 256 colours per frame");
             });
         }
         _ => {
@@ -1721,7 +1854,10 @@ mod tests {
             ui.export_background(&path),
         );
         nvp_io::write_image_linear_with(&path, w, h, &px, &ui.export_options_for(&path)).unwrap();
-        assert_eq!(png.bytes, std::fs::metadata(&path).unwrap().len());
+        // Not to the byte: the embedded colour profile carries the time it was made, so two
+        // writes a second apart can compress a little differently.
+        let written = std::fs::metadata(&path).unwrap().len();
+        assert!(png.bytes.abs_diff(written) <= 16, "{} {written}", png.bytes);
         std::fs::remove_file(&path).ok();
         // PDF and SVG say the size is not known in advance.
         ui.set_export_format(DialogFormat::Svg);
@@ -1862,5 +1998,33 @@ mod tests {
             assert_eq!(DialogFormat::of_path(&p), Some(f));
             assert!(!f.guide().is_empty());
         }
+    }
+
+    #[test]
+    fn gif_and_png_offer_the_layers_as_an_animation_and_other_formats_drop_it() {
+        let (mut ui, path) = opened("anim.png");
+        ui.set_export_format(DialogFormat::Gif);
+        assert!(DialogFormat::RARE.contains(&DialogFormat::Gif));
+        assert!(DialogFormat::RARE.contains(&DialogFormat::Avif));
+        assert!(DialogFormat::RARE.contains(&DialogFormat::Jxl));
+        ui.export_options.animation = Some(Default::default());
+        let gif = path.with_extension("gif");
+        assert!(ui.export_options_for(&gif).animation.is_some());
+        assert!(
+            ui.export_options_for(&path).animation.is_some(),
+            "PNG = APNG"
+        );
+        assert!(
+            ui.export_options_for(&path.with_extension("jpg"))
+                .animation
+                .is_none()
+        );
+        // No estimate from one picture for an animation; the window draws without trouble.
+        let (value, _) = estimate_text(&ui, DialogFormat::Gif, false);
+        assert_eq!(value, "Not available");
+        show(&mut ui, egui::vec2(1280.0, 800.0));
+        ui.set_export_format(DialogFormat::Avif);
+        ui.export_options.animation = None;
+        show(&mut ui, egui::vec2(1280.0, 800.0));
     }
 }

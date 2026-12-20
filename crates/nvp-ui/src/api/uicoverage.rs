@@ -113,7 +113,19 @@ pub const TOOL_COMMANDS: &[(Tool, MenuBinding)] = &[
     ),
     (
         Tool::Table,
-        Bound(&["table_add", "table_set", "table_set_cell", "table_edit"]),
+        Bound(&[
+            "table_add",
+            "table_set",
+            "table_set_cell",
+            "table_edit",
+            "table_style_list",
+            "table_style_save",
+            "table_style_apply",
+            "table_style_delete",
+            "table_sort",
+            "table_formula",
+            "table_split",
+        ]),
     ),
     (
         Tool::PictureFrame,
@@ -126,6 +138,16 @@ pub const TOOL_COMMANDS: &[(Tool, MenuBinding)] = &[
     (Tool::Knife, Bound(&["shape_knife"])),
     (Tool::Scissors, Bound(&["shape_scissors"])),
     (Tool::QuickSelect, Bound(&["selection_quick"])),
+    (
+        Tool::Pin,
+        Bound(&[
+            "puppet_add",
+            "puppet_pin_add",
+            "puppet_pin_move",
+            "puppet_pin_delete",
+        ]),
+    ),
+    (Tool::Bone, Bound(&["bone_add", "bone_set", "ik_set"])),
 ];
 
 pub const TAB_COMMANDS: &[(Tab, MenuBinding)] = &[
@@ -152,10 +174,16 @@ pub const TAB_COMMANDS: &[(Tab, MenuBinding)] = &[
     ),
     (
         Tab::Swatches,
-        Exempt(
-            "the person's saved palettes (config folder); every command takes its colours \
-             directly, and shape_set / colour_set_lab apply them",
-        ),
+        Bound(&[
+            "swatch_palette_list",
+            "swatch_palette_get",
+            "swatch_palette_create",
+            "swatch_palette_rename",
+            "swatch_palette_delete",
+            "swatch_palette_select",
+            "swatch_palette_add_colours",
+            "swatch_palette_remove_colours",
+        ]),
     ),
     (Tab::Stroke, Bound(&["shape_set", "shape_set_stroke_style"])),
     (Tab::Appearance, Bound(&["shape_appearance"])),
@@ -255,6 +283,20 @@ pub const WINDOW_COMMANDS: &[(&str, MenuBinding)] = &[
     ),
     ("helpui.rs::window", Bound(&["help_search"])),
     (
+        "memeui.rs::window",
+        Bound(&[
+            "meme_templates",
+            "meme_make",
+            "meme_caption_set",
+            "meme_style_set",
+            "meme_template_save",
+        ]),
+    ),
+    (
+        "placement.rs::progress_window",
+        Exempt("progress and Cancel of files a person placed; agents call file_place, which waits"),
+    ),
+    (
         "updateui.rs::reminder_window",
         Exempt("asks a person for consent to one network request; agents have no update commands"),
     ),
@@ -280,9 +322,20 @@ pub const WINDOW_COMMANDS: &[(&str, MenuBinding)] = &[
             "ai_describe",
             "ai_edit",
             "ai_remove_background",
+            "ai_history_list",
+            "ai_history_delete",
+            "ai_prompt_list",
+            "ai_prompt_save",
+            "ai_prompt_delete",
         ]),
     ),
     ("aiui.rs::description_window", Bound(&["ai_status"])),
+    (
+        "aiui.rs::progress_window",
+        Exempt(
+            "progress and Cancel of a request a person confirmed; agents follow it with ai_status",
+        ),
+    ),
     (
         "aiui.rs::confirm_window",
         Exempt(
@@ -316,6 +369,14 @@ pub const WINDOW_COMMANDS: &[(&str, MenuBinding)] = &[
     ),
     ("channelsui.rs::window", Bound(&["channel_calculate"])),
     (
+        "renderqueue.rs::window",
+        Bound(&[
+            "render_queue_add",
+            "render_queue_list",
+            "render_queue_cancel",
+        ]),
+    ),
+    (
         "compsui.rs::window",
         Bound(&[
             "comp_list",
@@ -326,10 +387,35 @@ pub const WINDOW_COMMANDS: &[(&str, MenuBinding)] = &[
         ]),
     ),
     ("effectsui.rs::window", Bound(&["layer_set_effect"])),
+    (
+        "animui/exprui.rs::window",
+        Bound(&["expression_set", "expression_get", "expression_enable"]),
+    ),
     ("extraops.rs::ratio_window", Bound(&["doc_crop_ratio"])),
     (
+        "pdfimportui.rs::ask_window",
+        Bound(&["file_open", "file_place"]),
+    ),
+    (
+        "datamergewin.rs::window",
+        Bound(&[
+            "data_merge_load",
+            "data_merge_info",
+            "data_merge_preview",
+            "data_merge_export",
+        ]),
+    ),
+    ("flightui.rs::preflight_window", Bound(&["doc_preflight"])),
+    ("flightui.rs::package_window", Bound(&["package_create"])),
+    (
         "fieldsui.rs::dialogs",
-        Bound(&["doc_set_info", "toc_insert", "toc_update"]),
+        Bound(&[
+            "doc_set_info",
+            "toc_insert",
+            "toc_update",
+            "doc_variable_set",
+            "doc_variable_delete",
+        ]),
     ),
     (
         "fieldsui.rs::index_dialog",
@@ -385,6 +471,16 @@ pub const WINDOW_COMMANDS: &[(&str, MenuBinding)] = &[
         Bound(&["shape_arrange_along_path", "layer_select_similar"]),
     ),
     (
+        "mergepics.rs::window",
+        Bound(&[
+            "merge_hdr",
+            "merge_focus_stack",
+            "merge_image_stack",
+            "merge_panorama",
+            "layer_auto_align",
+        ]),
+    ),
+    (
         "pathops2ui.rs::window",
         Bound(&["shape_blend", "shape_repeat"]),
     ),
@@ -403,6 +499,11 @@ pub const WINDOW_COMMANDS: &[(&str, MenuBinding)] = &[
         Exempt("the shared dialog frame; each dialog that uses it has its own line"),
     ),
     ("pluginsui.rs::list_window", Bound(&["plugin_list"])),
+    (
+        "scriptui.rs::window",
+        Bound(&["script_run", "script_check", "script_list", "script_save"]),
+    ),
+    ("scriptui.rs::running_window", Bound(&["script_run"])),
     (
         "pluginsui.rs::dialog_window",
         Bound(&["plugin_run", "plugin_status"]),
@@ -498,9 +599,16 @@ pub const SETTINGS_FIELDS: &[(&str, MenuBinding)] = &[
         Exempt("whether the person asked not to see the welcome tour at start"),
     ),
     (
+        "clipboard_vector",
+        Exempt(
+            "how the person's copies reach other programs; agents never touch the system clipboard",
+        ),
+    ),
+    (
         "link_brush_size",
         Exempt("how the person likes their brush tools to share a size; agents set sizes directly"),
     ),
+    ("swatch_palette", Bound(&["swatch_palette_select"])),
     (
         "tour_done",
         Exempt("whether the person has seen the welcome tour"),
@@ -511,6 +619,7 @@ pub const SETTINGS_FIELDS: &[(&str, MenuBinding)] = &[
     ("aids", Bound(&["settings_set"])),
     ("ui_scale", Exempt(LAYOUT)),
     ("builtin_file_dialog", Exempt(LAYOUT)),
+    ("file_dialog_chosen", Exempt(LAYOUT)),
     ("open_dir", Exempt(FOLDERS)),
     ("save_dir", Exempt(FOLDERS)),
     ("last_dir", Exempt(FOLDERS)),
@@ -521,7 +630,16 @@ pub const SETTINGS_FIELDS: &[(&str, MenuBinding)] = &[
     ("pen_size", Exempt(PEN)),
     ("pen_flow", Exempt(PEN)),
     ("pen_tilt", Exempt(PEN)),
-    ("pen_curve", Exempt(PEN)),
+    ("pen_size_curve", Exempt(PEN)),
+    ("pen_flow_curve", Exempt(PEN)),
+    (
+        "pad",
+        Exempt("the buttons and rings of the person's own tablet; agents call commands directly"),
+    ),
+    (
+        "touch_gestures",
+        Exempt("how the person's fingers move the view; agents use view_zoom_to and view commands"),
+    ),
     ("pen_smoothing", Exempt(PEN)),
     (
         "pen_map_hint_hidden",
@@ -550,6 +668,19 @@ pub const SETTINGS_FIELDS: &[(&str, MenuBinding)] = &[
             "how the person's screen draws the interface letters; documents and renders are unchanged",
         ),
     ),
+    (
+        "language",
+        Exempt(
+            "the language of the person's own screen; agents and renders always use English ids",
+        ),
+    ),
+    (
+        "ui_direction",
+        Exempt(
+            "how the person's screen mirrors the interface; documents and renders are unchanged",
+        ),
+    ),
+    ("float_input", Bound(&["file_open", "file_place"])),
     ("autosave_minutes", Bound(&["settings_set"])),
     ("autosave_paths", Bound(&["autosave_set", "autosave_get"])),
     ("brush_dirs", Exempt(FOLDERS)),
@@ -574,6 +705,10 @@ pub const SETTINGS_FIELDS: &[(&str, MenuBinding)] = &[
         "plugin_hosts",
         Exempt("network permissions of plugins: only the person grants them"),
     ),
+    (
+        "plugin_perms",
+        Exempt("command permissions of plugins: only the person grants them"),
+    ),
     ("ai_workflows", Exempt(AI)),
     ("ai_size", Exempt(AI)),
     ("aids.rulers", Bound(&["settings_set"])),
@@ -590,6 +725,7 @@ pub const SETTINGS_FIELDS: &[(&str, MenuBinding)] = &[
     ("snap.to_grid", Bound(&["settings_set"])),
     ("snap.to_layers", Bound(&["settings_set"])),
     ("snap.to_canvas", Bound(&["settings_set"])),
+    ("snap.to_spacing", Bound(&["settings_set"])),
     ("snap.pixels", Bound(&["view_vector_aids"])),
 ];
 

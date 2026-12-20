@@ -25,14 +25,21 @@ fn page_height(ctx: &egui::Context) -> f32 {
     (ctx.content_rect().height() - 190.0).clamp(240.0, 560.0)
 }
 
-const PAGES: [&str; 6] = [
-    "General",
-    "Interface",
-    "Performance",
-    "Recovery",
-    "Folders",
-    "Agents",
+/// The ids of the page names in `assets/lang`, in page order.
+const PAGES: [&str; 7] = [
+    "prefs-page-general",
+    "prefs-page-interface",
+    "prefs-page-performance",
+    "prefs-page-recovery",
+    "prefs-page-folders",
+    "prefs-page-pen",
+    "prefs-page-agents",
 ];
+
+/// The Pen and tablet page (pressure curves, the tablet pad, touch gestures: `pentabletui`).
+pub const PEN_PAGE: usize = 5;
+/// The Agents page.
+pub const AGENTS_PAGE: usize = 6;
 
 /// A path field with a Browse-less text box: the folder or nothing.
 /// The width of the label in front of a folder field.
@@ -234,6 +241,47 @@ fn agents_page(ui: &mut egui::Ui, app: &mut Ui, s: &mut crate::settings::Setting
     }
 }
 
+/// The Language and Text direction rows of the Interface page.
+fn language_rows(ui: &mut egui::Ui, s: &mut crate::settings::Settings) {
+    let shown = |code: &str| -> String {
+        if code.is_empty() {
+            nvp_i18n::tr("language-auto").to_string()
+        } else {
+            nvp_i18n::resolve(code).name.to_string()
+        }
+    };
+    ui.horizontal(|ui| {
+        ui.label(nvp_i18n::tr("prefs-language"));
+        egui::ComboBox::from_id_salt("pref_language")
+            .selected_text(shown(&s.language))
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(s.language.is_empty(), nvp_i18n::tr("language-auto"))
+                    .clicked()
+                {
+                    s.language.clear();
+                }
+                for l in &nvp_i18n::LANGUAGES {
+                    if ui.selectable_label(s.language == l.code, l.name).clicked() {
+                        s.language = l.code.to_string();
+                    }
+                }
+            })
+            .named(nvp_i18n::tr("prefs-language"));
+    })
+    .response
+    .on_hover_text(nvp_i18n::tr_attr("prefs-language", "tooltip"));
+    ui.horizontal(|ui| {
+        ui.label(nvp_i18n::tr("prefs-direction"));
+        for d in nvp_i18n::Direction::ALL {
+            ui.selectable_value(&mut s.ui_direction, d, nvp_i18n::tr(d.message()));
+        }
+    })
+    .response
+    .on_hover_text(nvp_i18n::tr_attr("prefs-direction", "tooltip"));
+    ui.weak(nvp_i18n::tr("prefs-language-note"));
+}
+
 pub fn window(ctx: &egui::Context, app: &mut Ui) {
     if !app.prefs_open {
         return;
@@ -241,16 +289,16 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
     let mut open = true;
     let mut s = app.settings.clone();
     let mut browse: Option<crate::app::FolderTarget> = None;
-    let shown = crate::dialogshell::window(ctx, "Preferences", "Preferences").show(ctx, |ui| {
+    let shown = crate::dialogshell::window(ctx, nvp_i18n::tr("prefs-title"), "Preferences").show(ctx, |ui| {
             // One size for every page, so the page tabs stay under the pointer when switching:
             // the window is centred, so a page of another height moved the whole window.
             ui.set_width(PREFS_WIDTH);
-            if crate::dialogshell::title_row(ui, "Preferences", None, true) {
+            if crate::dialogshell::title_row(ui, nvp_i18n::tr("prefs-title"), None, true) {
                 open = false;
             }
             ui.horizontal(|ui| {
                 for (i, name) in PAGES.iter().enumerate() {
-                    ui.selectable_value(&mut app.prefs_page, i, *name);
+                    ui.selectable_value(&mut app.prefs_page, i, nvp_i18n::tr(name));
                 }
             });
             ui.separator();
@@ -264,39 +312,39 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
             let top = ui.min_rect().top();
             match app.prefs_page {
                 0 => {
-                    ui.label("Where the Open and Place windows start the first time, and Save and Export:");
+                    ui.label(nvp_i18n::tr("prefs-start-folders"));
                     let (mut b1, mut b2) = (false, false);
-                    dir_field(ui, "Open from", &mut s.open_dir, &mut b1);
-                    dir_field(ui, "Save to", &mut s.save_dir, &mut b2);
+                    dir_field(ui, nvp_i18n::tr("prefs-open-from"), &mut s.open_dir, &mut b1);
+                    dir_field(ui, nvp_i18n::tr("prefs-save-to"), &mut s.save_dir, &mut b2);
                     if b1 {
                         browse = Some(crate::app::FolderTarget::Open);
                     }
                     if b2 {
                         browse = Some(crate::app::FolderTarget::Save);
                     }
-                    ui.weak("After that they start where you last were.");
+                    ui.weak(nvp_i18n::tr("prefs-start-note"));
                     ui.add_space(6.0);
                     egui::Grid::new("prefs_general").num_columns(2).show(ui, |ui| {
-                        ui.label("Undo steps");
-                        ui.add_field(egui::DragValue::new(&mut s.undo_steps).range(UNDO_STEPS_RANGE)).named("Undo steps")
-                            .on_hover_text("How many steps Undo can go back in each document").named("Undo steps");
+                        ui.label(nvp_i18n::tr("prefs-undo-steps"));
+                        ui.add_field(egui::DragValue::new(&mut s.undo_steps).range(UNDO_STEPS_RANGE)).named(nvp_i18n::tr("prefs-undo-steps"))
+                            .on_hover_text(nvp_i18n::tr_attr("prefs-undo-steps", "tooltip")).named(nvp_i18n::tr("prefs-undo-steps"));
                         ui.end_row();
-                        ui.label("Recent files");
-                        ui.add_field(egui::DragValue::new(&mut s.recent_count).range(RECENT_RANGE)).named("Recent files");
+                        ui.label(nvp_i18n::tr("prefs-recent-files"));
+                        ui.add_field(egui::DragValue::new(&mut s.recent_count).range(RECENT_RANGE)).named(nvp_i18n::tr("prefs-recent-files"));
                         ui.end_row();
                     });
                     let mut show_tour = !s.welcome_hidden;
-                    ui.checkbox(&mut show_tour, "Show the welcome tour at start")
-                        .named("Show the welcome tour at start");
+                    ui.checkbox(&mut show_tour, nvp_i18n::tr("prefs-welcome-tour"))
+                        .named(nvp_i18n::tr("prefs-welcome-tour"));
                     s.welcome_hidden = !show_tour;
-                    ui.checkbox(&mut s.link_brush_size, "Link brush size across tools")
-                        .on_hover_text("Brush, Eraser, Clone, Heal and the retouch tools use one size. Off: each tool keeps its own size, like the rest of its brush.")
-                        .named("Link brush size across tools");
+                    ui.checkbox(&mut s.link_brush_size, nvp_i18n::tr("prefs-link-brush"))
+                        .on_hover_text(nvp_i18n::tr_attr("prefs-link-brush", "tooltip"))
+                        .named(nvp_i18n::tr("prefs-link-brush"));
                     ui.checkbox(&mut s.update_reminder, crate::updateui::REMINDER_SETTING)
                         .on_hover_text("Only asks: nothing is sent until you press Check now. The check is one request to GitHub (api.github.com) without any data about you, your computer or this version.")
                         .named(crate::updateui::REMINDER_SETTING);
                     ui.horizontal(|ui| {
-                        ui.label("Resampling");
+                        ui.label(nvp_i18n::tr("prefs-resampling"));
                         egui::ComboBox::from_id_salt("pref_resampling")
                             .selected_text(s.resampling.label())
                             .show_ui(ui, |ui| {
@@ -304,22 +352,23 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
                                     ui.selectable_value(&mut s.resampling, r, r.label());
                                 }
                             })
-                            .named("Resampling");
+                            .named(nvp_i18n::tr("prefs-resampling"));
                     })
                     .response
-                    .on_hover_text("How pixels are mixed when a transform is applied for good and when a picture is resized");
+                    .on_hover_text(nvp_i18n::tr_attr("prefs-resampling", "tooltip"));
                     let mut builtin = s.builtin_file_dialog;
                     if ui
-                        .checkbox(&mut builtin, "Use the program's own file windows")
-                        .on_hover_text("Instead of the system's file chooser")
+                        .checkbox(&mut builtin, nvp_i18n::tr("prefs-own-file-windows"))
+                        .on_hover_text(nvp_i18n::tr_attr("prefs-own-file-windows", "tooltip"))
                         .changed()
                     {
                         s.builtin_file_dialog = builtin;
+                        s.file_dialog_chosen = true;
                     }
                 }
                 1 => {
                     ui.horizontal(|ui| {
-                        ui.label("Interface scale");
+                        ui.label(nvp_i18n::tr("prefs-interface-scale"));
                         for scale in SCALES {
                             let on = (s.ui_scale - scale).abs() < 1e-3;
                             if ui
@@ -331,22 +380,22 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
                         }
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Look");
+                        ui.label(nvp_i18n::tr("prefs-look"));
                         for t in crate::theme::ThemeChoice::ALL {
                             ui.selectable_value(&mut s.theme, t, t.label());
                         }
                     });
-                    ui.weak("System follows the desktop's light or dark setting.");
+                    ui.weak(nvp_i18n::tr("prefs-look-note"));
                     ui.horizontal(|ui| {
-                        ui.label("Colours");
+                        ui.label(nvp_i18n::tr("prefs-colours"));
                         for l in crate::theme::Look::ALL {
                             ui.selectable_value(&mut s.look, l, l.label())
                                 .on_hover_text(l.description());
                         }
                     });
-                    ui.weak("High contrast has one set of colours of its own.");
+                    ui.weak(nvp_i18n::tr("prefs-colours-note"));
                     ui.horizontal(|ui| {
-                        ui.label("Layout");
+                        ui.label(nvp_i18n::tr("prefs-layout"));
                         for l in crate::floating::UiLayout::ALL {
                             ui.selectable_value(&mut s.layout, l, l.label())
                                 .on_hover_text(l.description());
@@ -357,7 +406,7 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
                          too; high contrast keeps the docked layout.",
                     );
                     ui.horizontal(|ui| {
-                        ui.label("Text rendering");
+                        ui.label(nvp_i18n::tr("prefs-text-rendering"));
                         egui::ComboBox::from_id_salt("pref_ui_text")
                             .selected_text(s.ui_text.label())
                             .show_ui(ui, |ui| {
@@ -366,10 +415,10 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
                                         .on_hover_text(u.description());
                                 }
                             })
-                            .named("Text rendering");
+                            .named(nvp_i18n::tr("prefs-text-rendering"));
                     })
                     .response
-                    .on_hover_text("How the letters of menus, panels and buttons are drawn (documents are not affected)");
+                    .on_hover_text(nvp_i18n::tr_attr("prefs-text-rendering", "tooltip"));
                     if crate::uitext::effective(s.ui_text) != s.ui_text {
                         ui.weak(format!(
                             "{} is set, so {} is used.",
@@ -378,14 +427,15 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
                         ));
                     }
                     ui.horizontal(|ui| {
-                        ui.label("Tooltip delay");
+                        ui.label(nvp_i18n::tr("prefs-tooltip-delay"));
                         ui.add_field(
                             egui::DragValue::new(&mut s.tooltip_delay_ms)
                                 .range(TOOLTIP_DELAY_RANGE)
                                 .suffix(" ms"),
-                        ).named("Tooltip delay");
+                        ).named(nvp_i18n::tr("prefs-tooltip-delay"));
                     });
-                    ui.weak("Rulers, grid and snapping are in the View menu.");
+                    language_rows(ui, &mut s);
+                    ui.weak(nvp_i18n::tr("prefs-view-note"));
                 }
                 2 => {
                     ui.weak(format!("Using: {}", app.gpu_label));
@@ -465,11 +515,11 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
                             egui::DragValue::new(&mut s.cpu_threads)
                                 .range(0..=64)
                                 .custom_formatter(|v, _| {
-                                    if v == 0.0 { "all cores".to_string() } else { format!("{v}") }
+                                    if v == 0.0 { "automatic".to_string() } else { format!("{v}") }
                                 }),
                         )
                         .named("Processor threads")
-                        .on_hover_text("Cores used for work done on the processor: export, flattening, filters on a layer. 0 = all");
+                        .on_hover_text("Cores used for work done on the processor: export, flattening, filters on a layer. 0 = automatic: all cores but two, so the window and other programs stay quick. Background work (sharp redraws, file previews) also runs at a lower priority");
                     });
                 }
                 3 => {
@@ -501,6 +551,7 @@ pub fn window(ctx: &egui::Context, app: &mut Ui) {
                         browse = Some(crate::app::FolderTarget::Fonts);
                     }
                 }
+                PEN_PAGE => crate::pentabletui::page(ui, app, &mut s),
                 _ => agents_page(ui, app, &mut s),
             }
             #[cfg(test)]

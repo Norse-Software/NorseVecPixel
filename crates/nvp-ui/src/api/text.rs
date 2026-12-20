@@ -411,7 +411,7 @@ fn text_add(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
     })))
 }
 
-fn text_set(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
+pub(super) fn text_set(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
     let id: LayerId = a.layer(ui, "layer")?;
     let (frame, mut data) = ui
         .doc

@@ -4,8 +4,14 @@
 use serde::Deserialize;
 
 const FORMAT: &str = "norsevecpixel-plugin";
-/// The manifest layout this program reads.
-pub const MANIFEST_VERSION: u32 = 1;
+/// The newest manifest layout this program reads (1 and 2 are read; 2 adds `permissions` and
+/// the `reads` of commands).
+pub const MANIFEST_VERSION: u32 = 2;
+/// The command groups a plugin may ask for (looking is always allowed). AI services and
+/// preferences are never handed to a plugin.
+pub const PERMISSIONS: [&str; 3] = ["edit", "view", "files"];
+/// What a command can ask to be given besides the document summary.
+pub const READS: [&str; 3] = ["pixels", "selection", "contents"];
 /// A manifest is small; anything bigger is not one.
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 pub const MAX_FILTERS: usize = 32;
@@ -91,6 +97,19 @@ pub struct Manifest {
     pub commands: Vec<CommandDecl>,
     pub formats: Vec<FormatDecl>,
     pub ai_providers: Vec<AiProviderDecl>,
+    /// 1 or 2.
+    pub manifest_version: u32,
+    /// Command groups (from `PERMISSIONS`) the plugin's commands want to call registry commands
+    /// of. Nothing is granted until the user ticks it.
+    pub permissions: Vec<String>,
+}
+
+impl Manifest {
+    /// True when the plugin uses something of interface version 2 (permissions or reads), so
+    /// its module must speak version 2.
+    pub fn needs_v2(&self) -> bool {
+        !self.permissions.is_empty() || self.commands.iter().any(|c| !c.reads.is_empty())
+    }
 }
 
 /// The AI actions a plugin may provide (the names used in the manifest and in the messages).
@@ -155,6 +174,8 @@ pub struct CommandDecl {
     pub name: String,
     pub description: String,
     pub params: Vec<ParamDecl>,
+    /// What the command is given besides the document summary (from `READS`).
+    pub reads: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -177,6 +198,8 @@ struct Raw {
     formats: Vec<RawFormat>,
     #[serde(default)]
     ai_providers: Vec<RawAiProvider>,
+    #[serde(default)]
+    permissions: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -220,6 +243,8 @@ struct RawFilter {
     description: String,
     #[serde(default)]
     params: Vec<RawParam>,
+    #[serde(default)]
+    reads: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -348,11 +373,32 @@ impl Manifest {
         if raw.format != FORMAT {
             return Err("not a Norse Vecpixel plugin manifest".into());
         }
-        if raw.manifest_version != MANIFEST_VERSION {
+        if !(1..=MANIFEST_VERSION).contains(&raw.manifest_version) {
             return Err(format!(
-                "the manifest is version {}, this program reads version {MANIFEST_VERSION}",
+                "the manifest is version {}, this program reads versions 1 to {MANIFEST_VERSION}",
                 raw.manifest_version
             ));
+        }
+        let v2 = raw.manifest_version >= 2;
+        if !v2 && (!raw.permissions.is_empty() || raw.commands.iter().any(|c| !c.reads.is_empty()))
+        {
+            return Err("\"permissions\" and \"reads\" need \"manifest_version\": 2".into());
+        }
+        if raw.filters.iter().any(|f| !f.reads.is_empty()) {
+            return Err("\"reads\" belongs to commands, not to filters".into());
+        }
+        let mut permissions: Vec<String> = Vec::new();
+        for p in &raw.permissions {
+            let p = p.trim().to_ascii_lowercase();
+            if !PERMISSIONS.contains(&p.as_str()) {
+                return Err(format!(
+                    "\"{p}\" is not a permission a plugin can ask for (only {})",
+                    PERMISSIONS.join(", ")
+                ));
+            }
+            if !permissions.contains(&p) {
+                permissions.push(p);
+            }
         }
         let wasm = raw.wasm.trim().to_string();
         let file_ok = wasm.len() <= 80
@@ -390,11 +436,24 @@ impl Manifest {
             if commands.iter().any(|x| x.id == id) {
                 return Err(format!("two commands have the id \"{id}\""));
             }
+            let mut reads: Vec<String> = Vec::new();
+            for r in &c.reads {
+                if !READS.contains(&r.as_str()) {
+                    return Err(format!(
+                        "command \"{id}\": \"{r}\" cannot be read (only {})",
+                        READS.join(", ")
+                    ));
+                }
+                if !reads.contains(r) {
+                    reads.push(r.clone());
+                }
+            }
             commands.push(CommandDecl {
                 id,
                 name: short_text(&c.name, "a command name", 60)?,
                 description: optional_text(&c.description, "a description", 300)?,
                 params: parse_params(c.params)?,
+                reads,
             });
         }
         if raw.formats.len() > MAX_FILTERS {
@@ -516,6 +575,8 @@ impl Manifest {
             commands,
             formats,
             ai_providers,
+            manifest_version: raw.manifest_version,
+            permissions,
         })
     }
 }
@@ -530,6 +591,10 @@ mod tests {
         let number = include_str!("../../../sdk/examples/number-layers/manifest.json");
         let m = Manifest::parse(number).unwrap();
         assert_eq!((m.filters.len(), m.commands.len()), (0, 1));
+        let ring = include_str!("../../../sdk/examples/star-ring/manifest.json");
+        let m = Manifest::parse(ring).unwrap();
+        assert_eq!(m.permissions, vec!["edit".to_string()]);
+        assert!(m.needs_v2());
     }
 
     use super::*;
@@ -586,7 +651,7 @@ mod tests {
             ),
             (with("\"id\": \"warm-tint\"", "\"id\": \"Warm Tint\""), "id"),
             (
-                with("\"manifest_version\": 1", "\"manifest_version\": 2"),
+                with("\"manifest_version\": 1", "\"manifest_version\": 3"),
                 "version",
             ),
             (with("norsevecpixel-plugin", "other"), "format"),
@@ -623,5 +688,48 @@ mod tests {
             r#""filters": [{"id": "warm", "name": "A"}, {"id": "warm", "name": "Warm", "params": ["#,
         );
         assert!(Manifest::parse(&twice).is_err());
+    }
+
+    const SECOND_VERSION_JSON: &str = r#"{
+      "format": "norsevecpixel-plugin", "manifest_version": 2,
+      "id": "grid", "name": "Grid", "version": "2.0", "wasm": "g.wasm",
+      "permissions": ["edit", "view", "edit"],
+      "commands": [{"id": "make", "name": "Make a grid", "reads": ["pixels", "contents"]}]
+    }"#;
+
+    #[test]
+    fn a_version_2_manifest_declares_permissions_and_reads() {
+        let m = Manifest::parse(SECOND_VERSION_JSON).unwrap();
+        assert_eq!(m.manifest_version, 2);
+        assert_eq!(m.permissions, vec!["edit", "view"], "duplicates dropped");
+        assert_eq!(m.commands[0].reads, vec!["pixels", "contents"]);
+        assert!(m.needs_v2());
+        // A version 1 manifest still reads, and needs no version 2 module.
+        let v1 = Manifest::parse(GOOD).unwrap();
+        assert!(!v1.needs_v2() && v1.permissions.is_empty());
+        for (bad, why) in [
+            (
+                SECOND_VERSION_JSON.replace("\"view\"", "\"settings\""),
+                "settings is never given",
+            ),
+            (
+                SECOND_VERSION_JSON.replace("\"view\"", "\"ai\""),
+                "ai is never given",
+            ),
+            (
+                SECOND_VERSION_JSON.replace("\"contents\"", "\"files\""),
+                "unknown read",
+            ),
+            (
+                SECOND_VERSION_JSON.replace("\"manifest_version\": 2", "\"manifest_version\": 1"),
+                "v2 fields in a v1 manifest",
+            ),
+            (
+                SECOND_VERSION_JSON.replace("\"commands\"", "\"filters\""),
+                "reads on a filter",
+            ),
+        ] {
+            assert!(Manifest::parse(&bad).is_err(), "{why}");
+        }
     }
 }

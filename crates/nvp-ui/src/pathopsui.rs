@@ -60,6 +60,7 @@ pub fn appearance_pieces(frame: &VectorData) -> (Vec<VectorData>, usize) {
         global_fill: None,
         global_stroke: None,
         overprint: frame.overprint,
+        repeater: None,
     };
     let mut pieces = Vec::new();
     let mut failed = 0;

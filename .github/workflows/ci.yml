@@ -50,7 +50,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev libxcb-render0-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev libxi-dev libxcursor-dev libxrandr-dev \
             libxinerama-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev \
-            mesa-vulkan-drivers
+            mesa-vulkan-drivers fonts-dejavu-core
 
       - name: Install Rust
         run: |

@@ -28,7 +28,10 @@ struct Uniform {
     /// document, see `Presenter::set_encoded_filtering`).
     filter_enc: u32,
     tex_k: [f32; 2],
-    pad2: [f32; 2],
+    scene_on: u32,
+    pad2: f32,
+    /// The view transform (`nvp_core::scene::SceneView::uniform`).
+    sv: [[f32; 4]; 4],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -73,7 +76,14 @@ pub fn snap_center(
 
 pub struct Presenter {
     dummy: wgpu::Texture,
-    pipeline: wgpu::RenderPipeline,
+    /// One pipeline per view transform (`VIEW` of view.wgsl), made when first used; the
+    /// Standard one at once.
+    pipelines: [Option<wgpu::RenderPipeline>; 4],
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    target_format: wgpu::TextureFormat,
+    /// The scene-referred view of a float document (`None` = the plain sRGB curve).
+    scene: Option<nvp_core::SceneView>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     encode_srgb: bool,
@@ -89,7 +99,16 @@ pub struct Presenter {
 impl Presenter {
     /// `target_format` is the format of the surface the pass renders to.
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/present.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("present"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("shaders/view.wgsl"),
+                    include_str!("shaders/present.wgsl")
+                )
+                .into(),
+            ),
+        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("present"),
             entries: &[
@@ -146,31 +165,7 @@ impl Presenter {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("present"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = make_pipeline(device, &shader, &pipeline_layout, target_format, 0);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -211,7 +206,11 @@ impl Presenter {
             gamut_warning: false,
             encoded_filtering: false,
             dummy,
-            pipeline,
+            pipelines: [Some(pipeline), None, None, None],
+            shader,
+            pipeline_layout,
+            target_format,
+            scene: None,
             layout,
             sampler,
             encode_srgb: !target_format.is_srgb(),
@@ -279,6 +278,31 @@ impl Presenter {
         self.encoded_filtering = on;
     }
 
+    /// Sets the scene-referred view of a float document (working space matrix, view transform,
+    /// exposure, gamma); `None` or a plain view shows the picture with the sRGB curve as before.
+    /// Cheap: the pipeline of a transform is made once, the settings travel in the uniform.
+    pub fn set_scene_view(&mut self, device: &wgpu::Device, view: Option<nvp_core::SceneView>) {
+        let view = view.filter(|v| !v.is_plain());
+        if let Some(v) = view {
+            let k = v.transform.index() as usize;
+            if self.pipelines[k].is_none() {
+                self.pipelines[k] = Some(make_pipeline(
+                    device,
+                    &self.shader,
+                    &self.pipeline_layout,
+                    self.target_format,
+                    k as u32,
+                ));
+            }
+        }
+        self.scene = view;
+    }
+
+    /// The view set by `set_scene_view`.
+    pub fn scene_view(&self) -> Option<nvp_core::SceneView> {
+        self.scene
+    }
+
     /// Call before `draw` each frame (the composited texture may have changed).
     pub fn prepare(
         &mut self,
@@ -317,7 +341,9 @@ impl Presenter {
                 texture.width() as f32 / doc_size.0.max(1) as f32,
                 texture.height() as f32 / doc_size.1.max(1) as f32,
             ],
-            pad2: [0.0; 2],
+            scene_on: u32::from(self.scene.is_some()),
+            pad2: 0.0,
+            sv: self.scene.unwrap_or_default().uniform(),
         };
         let buffer = device.buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("present uniform"),
@@ -369,8 +395,74 @@ impl Presenter {
         let Some(bind_group) = &self.bind_group else {
             return;
         };
-        pass.set_pipeline(&self.pipeline);
+        let k = self.scene.map_or(0, |v| v.transform.index() as usize);
+        let Some(pipeline) = self.pipelines[k].as_ref().or(self.pipelines[0].as_ref()) else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
+    }
+}
+
+/// The presenter's pipeline for view transform `view` (the `VIEW` constant of view.wgsl).
+fn make_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    target_format: wgpu::TextureFormat,
+    view: u32,
+) -> wgpu::RenderPipeline {
+    let constants = [("VIEW", f64::from(view))];
+    let options = wgpu::PipelineCompilationOptions {
+        constants: &constants,
+        ..Default::default()
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("present"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs"),
+            compilation_options: options,
+            targets: &[Some(wgpu::ColorTargetState {
+                format: target_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    /// The Rec. 2020 -> Rec. 709 rows written into view.wgsl are the matrix the CPU uses.
+    #[test]
+    fn the_shader_constants_are_the_rust_matrix() {
+        let src = include_str!("shaders/view.wgsl");
+        let m = nvp_core::scene::rec2020_to_709();
+        for (row, want) in m.iter().enumerate() {
+            let tag = format!("const R2020_709_{row}: vec3<f32> = vec3<f32>(");
+            let at = src.find(&tag).expect("constant in view.wgsl") + tag.len();
+            let end = at + src[at..].find(')').expect("closing bracket");
+            let got: Vec<f32> = src[at..end]
+                .split(',')
+                .map(|v| v.trim().parse().expect("a number"))
+                .collect();
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 2e-6, "row {row}: {got:?} vs {want:?}");
+            }
+        }
     }
 }

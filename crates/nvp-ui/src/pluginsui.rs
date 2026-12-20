@@ -37,6 +37,9 @@ struct CommandJob {
     rx: Receiver<Result<Vec<u8>, PluginError>>,
     revision: u64,
     name: String,
+    /// The plugin's interface version and the command groups its calls may use.
+    abi: i32,
+    groups: u32,
 }
 
 /// A plugin call in the background, and what is needed to put its answer in the document.
@@ -108,7 +111,8 @@ pub enum FormatUse {
 
 /// File extensions the program reads or writes itself; plugins cannot take these over.
 const BUILT_IN: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "tif", "tiff", "svg", "svgz", "nvp", "psd", "ora", "kra", "pdf",
+    "png", "jpg", "jpeg", "webp", "tif", "tiff", "svg", "svgz", "nvp", "psd", "ora", "kra", "xcf",
+    "pdf", "gif", "jxl",
 ];
 
 /// The biggest file given to an import plugin.
@@ -314,6 +318,10 @@ pub fn plugins_menu(ui: &mut egui::Ui, app: &mut Ui) {
         ui.add_enabled(false, egui::Button::new("No plugin commands"));
     }
     ui.separator();
+    if ui.button("Scripts…").clicked() {
+        app.scripts.open = true;
+        ui.close();
+    }
     if ui.button("Manage Plugins…").clicked() {
         app.plugins.open = true;
         ui.close();
@@ -443,7 +451,29 @@ impl Ui {
             .unwrap_or_default();
         let params: Vec<(String, f32)> = names.into_iter().zip(values).collect();
         let summary = self.doc_summary();
-        let input = nvp_plugin::command_input(&id, &summary, &params);
+        let abi = plugin.abi;
+        let reads: Vec<String> = plugin
+            .manifest
+            .as_ref()
+            .and_then(|m| m.commands.iter().find(|c| c.id == id))
+            .map(|c| c.reads.clone())
+            .unwrap_or_default();
+        let groups = plugin
+            .manifest
+            .as_ref()
+            .map_or(crate::api::Group::Read.bit(), |m| self.plugin_groups(m));
+        let input = if abi >= 2 {
+            let extra = match self.plugin_reads(&reads) {
+                Ok(e) => e,
+                Err(e) => {
+                    self.message = Some(e);
+                    return;
+                }
+            };
+            nvp_plugin::command_input_with(&id, &summary, &params, abi, extra)
+        } else {
+            nvp_plugin::command_input(&id, &summary, &params)
+        };
         let name = plugin
             .manifest
             .as_ref()
@@ -461,6 +491,8 @@ impl Ui {
                     rx,
                     revision: self.doc.revision(),
                     name,
+                    abi,
+                    groups,
                 });
                 self.message = Some("The plugin is working...".into());
             }
@@ -494,7 +526,7 @@ impl Ui {
             return false;
         }
         self.message = Some(match nvp_plugin::parse_reply(&bytes) {
-            Ok(reply) => match self.apply_plugin_reply(&reply) {
+            Ok(reply) => match self.apply_plugin_answer(&reply, job.abi, job.groups) {
                 Ok(m) => format!("{}: {m}", job.name),
                 Err(e) => format!("{} was not applied ({e})", job.name),
             },
@@ -587,6 +619,7 @@ fn list_window(ctx: &egui::Context, app: &mut Ui) {
     let mut open = true;
     let (mut reload, mut browse, mut make) = (false, false, false);
     let mut hosts_now = app.settings.plugin_hosts.clone();
+    let mut perms_now = app.settings.plugin_perms.clone();
     let dir = app
         .settings
         .plugin_dir
@@ -668,6 +701,31 @@ fn list_window(ctx: &egui::Context, app: &mut Ui) {
                                 }
                                 ui.weak("Your pictures, prompts and key go only to servers ticked here, and only after you confirm each request.");
                             }
+                            if !m.permissions.is_empty() {
+                                ui.label("Its commands may:");
+                                let mine = perms_now.entry(m.id.clone()).or_default();
+                                for key in &m.permissions {
+                                    let Some(g) = crate::api::Group::ALL
+                                        .into_iter()
+                                        .find(|g| g.key() == key)
+                                    else {
+                                        continue;
+                                    };
+                                    let mut on = mine.contains(key);
+                                    if ui
+                                        .checkbox(&mut on, g.label())
+                                        .on_hover_text("The plugin's commands may run the program's commands of this group (the same commands agents use)")
+                                        .changed()
+                                    {
+                                        if on {
+                                            mine.push(key.clone());
+                                        } else {
+                                            mine.retain(|x| x != key);
+                                        }
+                                    }
+                                }
+                                ui.weak("Nothing is allowed until you tick it. Looking at the document is always allowed.");
+                            }
                             ui.weak(format!(
                                 "{} filter(s), {} command(s){}",
                                 m.filters.len(),
@@ -691,8 +749,10 @@ fn list_window(ctx: &egui::Context, app: &mut Ui) {
             });
         });
     hosts_now.retain(|_, v| !v.is_empty());
-    if hosts_now != app.settings.plugin_hosts {
+    perms_now.retain(|_, v| !v.is_empty());
+    if hosts_now != app.settings.plugin_hosts || perms_now != app.settings.plugin_perms {
         app.settings.plugin_hosts = hosts_now;
+        app.settings.plugin_perms = perms_now;
         app.settings.save(app.settings_file.as_deref());
     }
     if make {

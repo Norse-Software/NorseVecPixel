@@ -186,7 +186,7 @@ pub(crate) fn static_checks(doc: &Document, opts: &PdfOptions) -> Vec<Issue> {
 
 /// The resolution a picture layer prints at (pixels per inch on the page), or `None` for layers
 /// that are drawn from their settings (text, shapes, tables) or hold no picture.
-fn picture_ppi(doc: &Document, id: LayerId) -> Option<f32> {
+pub(crate) fn picture_ppi(doc: &Document, id: LayerId) -> Option<f32> {
     let l = doc.layer(id)?;
     if !matches!(l.kind, LayerKind::Pixel | LayerKind::Embedded)
         || doc.text(id).is_some()
@@ -197,7 +197,8 @@ fn picture_ppi(doc: &Document, id: LayerId) -> Option<f32> {
     }
     let place = doc.display_transform(id);
     let t = match doc.imageframe(id) {
-        Some(f) => f.picture_transform()?.then(place),
+        // The picture lands in the frame's own pixels (not in a sharper display picture).
+        Some(f) => f.picture_transform()?.then(doc.effective_transform(id)),
         None => {
             doc.pixels(id)?.content_bounds()?;
             place

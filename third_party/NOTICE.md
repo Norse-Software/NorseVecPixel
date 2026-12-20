@@ -70,3 +70,10 @@ again and redo those changes.
 ## egui-winit: X11 WM_CLASS (third own change in `src/lib.rs`)
 
 The app id given by the program (`with_app_id`) is now passed as both name parts (`with_name(app_id, app_id)`), marked "Norse Vecpixel change". winit keeps one name for Wayland (app_id) and X11 (WM_CLASS instance and class); upstream passed an empty instance, so on X11 and XWayland the WM_CLASS instance was empty. Now both match the desktop entry's `StartupWMClass`.
+
+## `oxideav-prores/` (0.1.1, MIT)
+
+The ProRes 4444 encoder of `crates/nvp-video` (cargo feature `prores`). A copy of the published
+crate with one fix to the order of the chroma blocks in 4:4:4 macroblocks; `VENDORED.md` in the
+folder says what changed and why. Kept on purpose (not a temporary patch); it is excluded from
+the workspace so the workspace lints do not touch it.

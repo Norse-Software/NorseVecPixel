@@ -2,7 +2,7 @@
 //! at the start, and at the end the open document's name, its save state and the Autosave
 //! switch.
 
-use egui::{Align, Layout, RichText, Sense, Vec2};
+use egui::{RichText, Sense, Vec2};
 
 use crate::app::{FileAction, Request, Ui};
 use crate::docsave::{NEEDS_FILE, SaveStatus};
@@ -92,7 +92,7 @@ fn file_buttons(ui: &mut egui::Ui, app: &mut Ui) {
 /// so the switch always has its place and the name is cut first.
 pub fn document_state(ui: &mut egui::Ui, app: &mut Ui) {
     let t = theme::tokens();
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    ui.with_layout(crate::lang::end_layout(), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_space(4.0);
         file_buttons(ui, app);

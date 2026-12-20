@@ -33,7 +33,8 @@ pub struct Thumbs {
 pub fn previewable(path: &Path) -> bool {
     path.extension().is_some_and(|e| {
         [
-            "png", "jpg", "jpeg", "webp", "tif", "tiff", "svg", "svgz", "nvp", "ora", "kra",
+            "png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "jxl", "svg", "svgz", "nvp", "ora",
+            "kra", "xcf", "pdf", "ai", "eps", "epsf", "ps", "dxf",
         ]
         .iter()
         .any(|x| e.eq_ignore_ascii_case(x))
@@ -56,6 +57,9 @@ impl Thumbs {
         for _ in 0..THREADS.load(std::sync::atomic::Ordering::Relaxed).max(1) {
             let (job_rx, done_tx, ctx) = (job_rx.clone(), done_tx.clone(), ctx.clone());
             std::thread::spawn(move || {
+                // Previews appear when they are ready; the window and the reader processes
+                // this thread starts run before it (the processes inherit the lower priority).
+                let _ = nvp_raster::lower_thread_priority();
                 loop {
                     // Take one job at a time; the lock is released before decoding.
                     let path = match job_rx.lock() {

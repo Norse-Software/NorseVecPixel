@@ -25,6 +25,12 @@ nvp-plugin.workspace = true
 nvp-gpu.workspace = true
 nvp-raster.workspace = true
 nvp-io.workspace = true
+# Video and picture-sequence export of the timeline, sound mixing.
+nvp-video.workspace = true
+# Interface text in the person's language (Fluent messages, text direction).
+nvp-i18n.workspace = true
+# Sound playback of the timeline (off by default: it links the system sound library).
+cpal = { version = "0.16", optional = true }
 nvp-raw.workspace = true
 nvp-pdf.workspace = true
 nvp-color.workspace = true
@@ -34,8 +40,13 @@ egui = "0.36.2"
 wayland-client = "0.31.10"
 wayland-backend = { version = "0.3.10", default-features = false, features = ["client_system"] }
 wayland-protocols = { version = "0.32.8", features = ["client", "unstable"] }
+# X11 pen pressure and tilt (XInput 2); the same x11rb winit already builds, no new crate.
+x11rb = { version = "0.13.2", default-features = false, features = ["xinput"] }
 winit = { version = "0.30.13", default-features = false, features = ["x11"] }
 egui_extras = { version = "0.36.2", default-features = false, features = ["svg"] }
+
+[features]
+audio-playback = ["dep:cpal"]
 
 [dev-dependencies]
 # Writes a small test plugin as text.

@@ -135,6 +135,25 @@ impl OutlinePen for PathOutline {
     }
 }
 
+/// Puts a frame's fit (`fit.rs`) into `$data` and `$frames`: the text at its fitted size and
+/// the frame without the fit. `$pad` is taken from the stored text first, so the picture keeps
+/// the padding the layer is placed by.
+macro_rules! fitted {
+    ($lib:expr, $data:ident, $frames:ident, $pad:ident) => {
+        let $pad = padding(&$data) as f32;
+        let fitted = crate::fit::fitted($lib, &$data, $frames);
+        let one;
+        let $frames: &[&nvp_core::FrameData] = match &fitted {
+            Some((d, f)) => {
+                $data = d.clone();
+                one = [f];
+                &one
+            }
+            None => $frames,
+        };
+    };
+}
+
 /// The letters of `data` as paths, positioned like the rendered picture (the text box's top-left
 /// corner at (`padding`, `padding`)), to be filled with the non-zero rule. Outline and shadow are
 /// not part of it.
@@ -146,8 +165,8 @@ pub fn outline_paths(
 ) -> Result<Vec<nvp_core::SubPath>, TextError> {
     let mut data = data.clone();
     data.sanitize();
+    fitted!(lib, data, frames, pad);
     let lay = layout(lib, &data, frames, which).ok_or(TextError::NoFont)?;
-    let pad = padding(&data) as f32;
     let mut b = PathOutline {
         pb: nvp_core::PathBuilder::new(),
         scale: 1.0,
@@ -180,8 +199,8 @@ pub fn coloured_paths(
 ) -> Result<Vec<ColouredPaths>, TextError> {
     let mut data = data.clone();
     data.sanitize();
+    fitted!(lib, data, frames, pad);
     let lay = layout(lib, &data, frames, which).ok_or(TextError::NoFont)?;
-    let pad = padding(&data) as f32;
     let new = || PathOutline {
         pb: nvp_core::PathBuilder::new(),
         scale: 1.0,
@@ -190,7 +209,7 @@ pub fn coloured_paths(
     };
     let mut groups: Vec<([u8; 4], PathOutline)> = Vec::new();
     let group = |colour: [u8; 4], groups: &mut Vec<([u8; 4], PathOutline)>| -> usize {
-        let colour = if data.spans.is_empty() {
+        let colour = if plain_colour(&data) {
             data.color
         } else {
             colour
@@ -296,9 +315,9 @@ pub fn text_runs(
 ) -> Result<TextRuns, TextError> {
     let mut data = data.clone();
     data.sanitize();
+    fitted!(lib, data, frames, pad);
     let lay = layout(lib, &data, frames, which).ok_or(TextError::NoFont)?;
-    let pad = padding(&data) as f32;
-    let colour = |c: [u8; 4]| if data.spans.is_empty() { data.color } else { c };
+    let colour = |c: [u8; 4]| if plain_colour(&data) { data.color } else { c };
     let fonts = lay
         .fonts
         .iter()
@@ -346,6 +365,12 @@ pub fn text_runs(
         rules,
         backs,
     })
+}
+
+/// Whether every letter has the text's own colour (no coloured parts, no animators that may
+/// tint or fade single letters).
+fn plain_colour(data: &TextData) -> bool {
+    data.spans.is_empty() && data.animators.is_empty()
 }
 
 fn color(c: [u8; 4]) -> Color {
@@ -429,8 +454,9 @@ pub fn render_chain(
 ) -> Result<Rendered, TextError> {
     let mut data = data.clone();
     data.sanitize();
+    fitted!(lib, data, frames, pad);
     let lay = layout(lib, &data, frames, which).ok_or(TextError::NoFont)?;
-    draw(&data, &lay)
+    draw(&data, &lay, pad)
 }
 
 /// Draws every frame of a chain (the text is laid out once).
@@ -444,6 +470,7 @@ pub fn render_all(
     if lib.is_empty() {
         return Err(TextError::NoFont);
     }
+    fitted!(lib, data, frames, pad);
     let laid = crate::layout::lay_out(lib, &data, frames).ok_or(TextError::NoFont)?;
     (0..frames.len().max(1))
         .map(|k| {
@@ -451,13 +478,13 @@ pub fn render_all(
             if let Some(path) = &data.path {
                 crate::textpath::follow(&mut lay, path, data.size);
             }
-            draw(&data, &lay)
+            crate::animate::apply(&mut lay, &data);
+            draw(&data, &lay, pad)
         })
         .collect()
 }
 
-fn draw(data: &TextData, lay: &crate::layout::Layout) -> Result<Rendered, TextError> {
-    let pad = padding(data) as f32;
+fn draw(data: &TextData, lay: &crate::layout::Layout, pad: f32) -> Result<Rendered, TextError> {
     let (w, h) = (
         (lay.width + 2.0 * pad).ceil(),
         (lay.height + 2.0 * pad).ceil(),
@@ -480,8 +507,11 @@ fn draw(data: &TextData, lay: &crate::layout::Layout) -> Result<Rendered, TextEr
     for g in &lay.glyphs {
         b.ox = pad + g.x;
         b.oy = pad + g.y;
-        lay.outline(g, &mut b);
-        if !data.spans.is_empty() {
+        // A letter a text animator has hidden (typewriter) takes its outline and shadow with it.
+        if g.color[3] > 0 || data.animators.is_empty() {
+            lay.outline(g, &mut b);
+        }
+        if !plain_colour(data) {
             let at = colours
                 .iter()
                 .position(|(c, _)| *c == g.color)
@@ -497,7 +527,7 @@ fn draw(data: &TextData, lay: &crate::layout::Layout) -> Result<Rendered, TextEr
     }
     for r in &lay.rules {
         b.rect(pad + r.x0, pad + r.y0, pad + r.x1, pad + r.y1);
-        if !data.spans.is_empty() {
+        if !plain_colour(data) {
             let at = colours
                 .iter()
                 .position(|(c, _)| *c == r.color)
@@ -511,7 +541,7 @@ fn draw(data: &TextData, lay: &crate::layout::Layout) -> Result<Rendered, TextEr
         }
     }
     let path = b.pb.finish();
-    let fills: Vec<([u8; 4], tiny_skia::Path)> = if data.spans.is_empty() {
+    let fills: Vec<([u8; 4], tiny_skia::Path)> = if plain_colour(data) {
         path.iter().map(|p| (data.color, p.clone())).collect()
     } else {
         colours
@@ -612,6 +642,9 @@ pub fn render_in_view(
 ) -> Result<Option<ViewPicture>, TextError> {
     let mut data = data.clone();
     data.sanitize();
+    // The fit is chosen at the stored scale (its sizes are pixels of the layer), then the
+    // fitted text is scaled like any other.
+    fitted!(lib, data, frames, stored_pad);
     let s = layer_to_target.determinant().abs().sqrt();
     if !s.is_finite() || s <= 0.0 {
         return Ok(None);
@@ -724,7 +757,7 @@ pub fn render_in_view(
             Err(e) => return Err(e),
         }
     };
-    let (pad, pad_scaled) = (padding(&data) as f32, padding(&scaled) as f32);
+    let (pad, pad_scaled) = (stored_pad, padding(&scaled) as f32);
     // Picture pixel -> layer pixel: the text box corner is at (pad_scaled, pad_scaled) in the
     // scaled picture and at (pad, pad) in the stored one.
     let back = nvp_core::Transform {

@@ -1,0 +1,46 @@
+.TH NORSEVECPIXEL 1 "December 2026" "Norse Vecpixel" "User Commands"
+.SH NAME
+norsevecpixel \- modular graphics editor (vector, pixel and layout)
+.SH SYNOPSIS
+.B norsevecpixel
+[\fIFILE\fR...]
+.br
+.B norsevecpixel
+.B \-\-version | \-\-gpu\-info | \-\-help
+.br
+.B norsevecpixel
+.B \-\-mcp | \-\-run \fIscript.json\fR | \-\-render \fIin out\fR [\fIoptions\fR]
+.SH DESCRIPTION
+Norse Vecpixel is a GPU-accelerated graphics editor with Vector, Pixel and Layout
+personas. Every file named on the command line opens in its own tab.
+.PP
+The headless modes (\fB\-\-mcp\fR, \fB\-\-run\fR, \fB\-\-render\fR) need no display and no
+GPU; see the project documentation (docs/HEADLESS.md) for the options.
+.SH OPTIONS
+.TP
+.B \-\-version
+Print the version and exit.
+.TP
+.B \-\-gpu\-info
+List the Vulkan adapters the program can use and exit.
+.TP
+.B \-\-help
+Print the options.
+.SH ENVIRONMENT
+.TP
+.B NORSEVECPIXEL_BACKEND
+\fBwayland\fR or \fBx11\fR: force a window system (default: Wayland when available).
+.TP
+.B NORSEVECPIXEL_FILE_DIALOG
+\fBbuiltin\fR forces the program's own file dialog.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/norsevecpixel/
+Settings, workspaces, shortcuts, brushes, swatch palettes.
+.TP
+.I $XDG_STATE_HOME/norsevecpixel/
+Crash log and journal.
+.SH REQUIREMENTS
+A Vulkan driver (Mesa or a vendor driver) and fontconfig.
+.SH LICENSE
+MIT.

@@ -509,3 +509,133 @@ def constellation_view(nvp, ids):
     nvp.call("tool_set", tool="Move")
     nvp.call("layer_select", layers=[str(ids["path"])])
     nvp.call("view_fit")
+
+
+def motion_title(nvp):
+    """A short motion graphics piece (1920 x 1080, 24 fps, 3 seconds): a title that springs in,
+    a ring that grows and three dots that pop in one after the other."""
+    W, H = 1920, 1080
+    nvp.call("doc_new", width=W, height=H, background="transparent")
+    nvp.call("anim_setup_set", fps=24, duration=3.0, work_start=0, work_end=71, loop=True)
+    nvp.id("layer_add_fill", kind="gradient", name="Backdrop", shape="linear", angle=90,
+           stops=["0:#101a3a", "1:#2a1750"])
+    ring = nvp.id("shape_add", kind="ellipse", rect=[W / 2 - 260, H / 2 - 260, 520, 520], fill="#00000000",
+                  stroke="#59ffd2", stroke_width=10, name="Ring")
+    nvp.call("layer_set_effect", layer=str(ring), effect="outer_glow", color="#59ffd2", opacity=0.6, size=22, spread=0.1)
+    title = text_centre(nvp, "MOTION", H / 2 - 110, 200, W, spacing=24, name="Title")
+    nvp.call("layer_set_effect", layer=str(title), effect="gradient_overlay", **{"from": "#b9fff0", "to": "#c9a8ff"},
+             opacity=1, angle=0)
+    sub = text_centre(nvp, "KEYS, EASES AND A TIMELINE", H / 2 + 120, 44, W, color="#dfe4ff", spacing=10, name="Subtitle")
+    dots = []
+    for i, c in enumerate(["#ff8fb3", "#ffd36b", "#7be0ff"]):
+        d = nvp.id("shape_add", kind="ellipse", rect=[W / 2 - 80 + i * 80 - 18, H / 2 + 230, 36, 36], fill=c,
+                   stroke="none", name=f"Dot {i + 1}")
+        dots.append(d)
+    # The ring grows and fades in.
+    nvp.call("anim_set", layer=str(ring), prop="scale", keys=[0, 0.2, 0.2, 24, 1, 1], ease="easy_ease")
+    nvp.call("anim_set", layer=str(ring), prop="opacity", keys=[0, 0, 12, 1], ease="easy_ease")
+    nvp.call("anim_apply", preset="spring_pop", layers=[str(title)], seconds=1.2)
+    nvp.call("anim_apply", preset="glide_in", layers=[str(sub)], seconds=1.0)
+    for i, d in enumerate(dots):
+        start = 30 + i * 6
+        nvp.call("anim_set", layer=str(d), prop="opacity", keys=[0, 0, start, 0, start + 8, 1], ease="easy_ease")
+    return {"title": title, "ring": ring, "sub": sub, "dots": dots}
+
+
+def motion_view(nvp, ids, frame=40):
+    nvp.call("persona_set", persona="Effects")
+    nvp.call("layer_select", layers=[str(ids["title"])])
+    nvp.call("view_fit")
+    nvp.call("anim_time_set", frame=frame)
+    time.sleep(1.0)
+
+
+def meme_sample(nvp, template="top-bottom", captions=("WHEN THE LAYOUT FITS", "ON THE FIRST TRY"), style="classic",
+                close_window=True):
+    """A meme from a built-in template (placeholder art, captions that shrink to fit)."""
+    nvp.call("meme_make", template=template, captions=list(captions), style=style)
+    nvp.call("persona_set", persona="Layout")
+    nvp.call("layer_deselect")
+    nvp.call("view_fit")
+    # The Meme window opens by itself; its close cross (window pixels of the 2400 x 1500
+    # shot at interface scale 1.5).
+    if close_window:
+        nvp.click(1412, 231, settle=1.0)
+    else:
+        time.sleep(1.0)
+
+
+def empty_workspace(nvp):
+    """Leaves the start dialog and closes every document so the start screen with its
+    quick-start tiles shows (Cancel of the New Document dialog, window pixels of the
+    2400 x 1500 shot at interface scale 1.5)."""
+    time.sleep(1.0)
+    nvp.click(1722, 1275, settle=1.0)
+    for _ in range(4):
+        try:
+            nvp.call("file_close", discard=True)
+        except Exception:
+            break
+    time.sleep(1.0)
+
+
+def cards_3d(nvp):
+    """Five cards turned in 3D space and an orbiting camera (Effects persona)."""
+    W, H = 1920, 1080
+    nvp.call("doc_new", width=W, height=H, background="transparent")
+    nvp.call("anim_setup_set", fps=24, duration=3.0, work_start=0, work_end=71, loop=True)
+    nvp.id("layer_add_fill", kind="gradient", name="Backdrop", shape="linear", angle=90,
+           stops=["0:#0d1b3d", "1:#3a1c5a"])
+    cols = ["#59ffd2", "#7be0ff", "#c9a8ff", "#ff8fb3", "#ffd36b"]
+    cards = []
+    for i, c in enumerate(cols):
+        x = 180 + i * 330
+        card = nvp.id("shape_add", kind="rounded_rectangle", rect=[x, 330, 300, 420], corner_radius=30,
+                      fill=c, stroke="none", name=f"Card {i + 1}")
+        nvp.call("layer_3d", layer=str(card), enabled=True, z=(i - 2) * 160, y_rotation=-28 + i * 14)
+        cards.append(card)
+    title = text_centre(nvp, "3D LAYERS", 120, 110, W, spacing=16, name="Title")
+    cam = nvp.call("camera_add", x=W / 2, y=H / 2, z=-1500)["camera"]["layer"]
+    nvp.call("anim_set", layer=str(cam), prop="position", keys=[0, 560, 540, 36, 1360, 540, 71, 560, 540],
+             ease="easy_ease")
+    return {"cards": cards, "cam": cam, "title": title}
+
+
+def cards_view(nvp, ids, frame=20):
+    nvp.call("persona_set", persona="Effects")
+    nvp.call("layer_select", layers=[str(ids["cards"][2])])
+    nvp.call("view_fit")
+    nvp.call("anim_time_set", frame=frame)
+    time.sleep(1.0)
+
+
+def library_scene(nvp):
+    """Library effects on one piece: clouds, wave warp, particles and scan lines."""
+    W, H = 1920, 1080
+    nvp.call("doc_new", width=W, height=H, background="transparent")
+    nvp.call("anim_setup_set", fps=24, duration=3.0, work_start=0, work_end=71, loop=True)
+    base = nvp.id("layer_add_fill", kind="gradient", name="Backdrop", shape="linear", angle=90,
+                  stops=["0:#06122b", "1:#2b1250"])
+    nvp.id("effect_add", effect="fractal_noise", name="Clouds", settings=["opacity=0.35"])
+    title = text_centre(nvp, "EFFECTS LIBRARY", H / 2 - 90, 150, W, spacing=14, name="Title")
+    nvp.id("effect_add", effect="wave_warp", target=str(title), name="Wave")
+    nvp.id("effect_add", effect="particles", name="Sparks")
+    nvp.id("effect_add", effect="scanlines", name="Old screen")
+    return {"title": title, "base": base}
+
+
+def library_view(nvp, ids, frame=30):
+    nvp.call("persona_set", persona="Effects")
+    nvp.call("layer_select", layers=[str(ids["title"])])
+    nvp.call("view_fit")
+    nvp.call("anim_time_set", frame=frame)
+    time.sleep(1.0)
+
+
+def template_scene(nvp):
+    """A document made from a built-in animation template; the Library shows the gallery."""
+    nvp.call("template_apply", template="clean-title", values=["title=Norse Vecpixel"])
+    nvp.call("persona_set", persona="Effects")
+    nvp.call("view_fit")
+    nvp.call("anim_time_set", frame=36)
+    time.sleep(1.2)

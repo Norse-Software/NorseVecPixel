@@ -12,16 +12,37 @@ impl Ui {
     /// background (an AI request, a plugin, an agent's job), so the caller looks again soon.
     pub fn service_tick(&mut self, ctx: &egui::Context) -> bool {
         self.apply_preferences(ctx);
+        self.ensure_sharp_painter();
         self.sync_tool_brush();
         self.note_saved_state();
         self.publish_picker_extras(ctx);
         self.settle_live_edits(ctx);
+        // The Effects timeline: playback, and keys for edits of animated properties.
+        self.anim_tick(ctx);
+        self.anim_settle_edits();
+        // Bones and puppets of a still document follow edits of their bones.
+        self.rig_tick();
+        self.anim_poll_export(ctx);
+        self.audio_follow();
+        self.render_queue_tick(ctx);
         self.autosave_tick(ctx);
         // Results of jobs first, so a command that asks about them sees them.
         let ai = self.ai_poll();
         let plugin = self.poll_plugin() | self.poll_plugin_command() | self.poll_open();
+        let placing = self.poll_placing();
+        let merging = self.poll_merge();
+        let sharing = self.meme_anim_poll();
         self.api_poll(ctx);
-        let busy = ai || plugin || self.api_jobs_running() > 0;
+        // The text being edited, drawn in the background while a control is dragged: looked
+        // for again soon, so the canvas follows closely.
+        if self.poll_text_redraw() {
+            ctx.request_repaint_after(Duration::from_millis(4));
+        }
+        // Files being placed: looked at again soon, so they go in one after the other quickly.
+        if placing {
+            ctx.request_repaint_after(Duration::from_millis(15));
+        }
+        let busy = ai || plugin || placing || merging || sharing || self.api_jobs_running() > 0;
         if busy {
             ctx.request_repaint_after(Duration::from_millis(100));
         }

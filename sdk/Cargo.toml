@@ -2,7 +2,7 @@
 # (`cargo build --release --target wasm32-unknown-unknown`), not part of the program's workspace.
 [workspace]
 resolver = "3"
-members = ["nvp-plugin-sdk", "examples/warm-tint", "examples/number-layers"]
+members = ["nvp-plugin-sdk", "examples/warm-tint", "examples/number-layers", "examples/star-ring"]
 
 [workspace.package]
 version = "26.11.1-alpha"

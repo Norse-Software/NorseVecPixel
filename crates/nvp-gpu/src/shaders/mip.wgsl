@@ -71,3 +71,11 @@ fn fs_srgb(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(decode(acc.rgb / acc.a), a);
 }
+
+// A frame for video export and the RAM preview: linear light to sRGB-encoded RGBA8 (straight
+// alpha), written to an Rgba8Unorm target. `fs_decode` turns it back.
+@fragment
+fn fs_encode8(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let t = textureLoad(src_tex, vec2<i32>(pos.xy), 0);
+    return vec4<f32>(encode(t.rgb), clamp(t.a, 0.0, 1.0));
+}

@@ -278,6 +278,79 @@ pub fn scale_axis(h: i8, lo: f32, hi: f32, grab: f32, now: f32, about: Option<f3
     )
 }
 
+/// The pointer position, moved so that the handle (`hx`, `hy`) being dragged (a corner or a
+/// side of the box `content`, which `eff` maps to the canvas) lands on a nearby snap line: the canvas corners, edges and middle lines, guides, other
+/// layers. Only for a box that is not turned, skewed or mirrored. A corner that keeps the
+/// proportions snaps on the axis that decides the scale (the one that grew more).
+/// Returns the new pointer position and the vertical and horizontal lines used.
+#[allow(clippy::too_many_arguments)]
+pub fn snap_scale_at(
+    targets: &crate::snap::Targets,
+    e: Transform,
+    c: Rect,
+    (hx, hy): (i8, i8),
+    grab: (f32, f32),
+    at: (f32, f32),
+    tol: f32,
+    free: bool,
+) -> ((f32, f32), Option<f32>, Option<f32>) {
+    if e.b.abs() > 1e-4 || e.c.abs() > 1e-4 || e.a <= 0.0 || e.d <= 0.0 {
+        return (at, None, None);
+    }
+    // Per axis: the anchor (the opposite side), the handle and the grab, on the canvas.
+    let axis = |h: i8, lo: f32, hi: f32, x: bool| -> Option<(f32, f32)> {
+        if h == 0 {
+            return None;
+        }
+        let (a, hh) = if h < 0 { (hi, lo) } else { (lo, hi) };
+        let (a, hh) = if x {
+            (e.apply((a, 0.0)).0, e.apply((hh, 0.0)).0)
+        } else {
+            (e.apply((0.0, a)).1, e.apply((0.0, hh)).1)
+        };
+        Some((a, hh))
+    };
+    let ax = axis(hx, c.x0, c.x1, true);
+    let ay = axis(hy, c.y0, c.y1, false);
+    // The scale each axis would get from the pointer now.
+    let k = |a: Option<(f32, f32)>, g: f32, p: f32| -> Option<f32> {
+        let (anchor, _) = a?;
+        ((g - anchor).abs() > 1e-3).then(|| (p - anchor) / (g - anchor))
+    };
+    let (kx, ky) = (k(ax, grab.0, at.0), k(ay, grab.1, at.1));
+    let both_locked = !free && kx.is_some() && ky.is_some();
+    let snap_x = !both_locked || kx.map(f32::abs) >= ky.map(f32::abs);
+    let snap_y = !both_locked || !snap_x;
+    let mut out = at;
+    let mut hit_x = None;
+    let mut hit_y = None;
+    // Moves the pointer along one axis so the handle lands on the line nearest to it.
+    let fit = |a: Option<(f32, f32)>,
+               g: f32,
+               kk: Option<f32>,
+               line: &dyn Fn(f32) -> Option<f32>|
+     -> Option<(f32, f32)> {
+        let ((anchor, handle), kk) = (a?, kk?);
+        let now = anchor + kk * (handle - anchor);
+        let l = line(now)?;
+        let span = handle - anchor;
+        if span.abs() < 1e-3 {
+            return None;
+        }
+        let want = (l - anchor) / span;
+        Some((anchor + want * (g - anchor), l))
+    };
+    if snap_x && let Some((p, l)) = fit(ax, grab.0, kx, &|v| targets.snap_x(v, tol)) {
+        out.0 = p;
+        hit_x = Some(l);
+    }
+    if snap_y && let Some((p, l)) = fit(ay, grab.1, ky, &|v| targets.snap_y(v, tol)) {
+        out.1 = p;
+        hit_y = Some(l);
+    }
+    (out, hit_x, hit_y)
+}
+
 /// The box-space scaling for dragging handle (`hx`, `hy`) from `g` to `q` (box space).
 /// Corners keep the proportions unless Shift is held; with Alt the box scales about `pivot`.
 pub fn scale_local(rect: Rect, hx: i8, hy: i8, g: Pt, q: Pt, mods: Mods, pivot: Pt) -> Transform {

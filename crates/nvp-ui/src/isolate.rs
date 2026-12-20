@@ -517,6 +517,27 @@ pub fn describe_in_process(job: &str, input: &Path) -> Result<String, String> {
     work(job, input, &out, None).map(|a| describe(&a))
 }
 
+/// The job argument of a PDF import: "<all|page from 1>:<dpi>".
+pub(crate) fn pdf_arg(o: &nvp_io::pdf_import::PdfOptions) -> String {
+    let page = match o.pages {
+        nvp_io::pdf_import::PageChoice::All => "all".to_string(),
+        nvp_io::pdf_import::PageChoice::One(i) => (i + 1).to_string(),
+    };
+    format!("{page}:{}", o.dpi)
+}
+
+fn pdf_options(arg: &str) -> Option<nvp_io::pdf_import::PdfOptions> {
+    let (page, dpi) = arg.split_once(':')?;
+    let pages = match page {
+        "all" => nvp_io::pdf_import::PageChoice::All,
+        n => nvp_io::pdf_import::PageChoice::One(n.parse::<usize>().ok()?.checked_sub(1)?),
+    };
+    Some(nvp_io::pdf_import::PdfOptions {
+        pages,
+        dpi: dpi.parse().ok()?,
+    })
+}
+
 // ---------------------------------------------------------------------------------------------
 // The child.
 
@@ -555,10 +576,34 @@ fn work(job: &str, input: &Path, out: &Path, target: Option<&Path>) -> Result<An
         "svg-shapes" => nvp_io::svg_shapes::import_shapes(input)
             .map(|_| Answer::Nothing)
             .map_err(s),
-        "psd" | "ora" | "kra" => {
+        // The probe for placing an SVG: the same single fitted parse the program then makes
+        // itself (`guardio::read_svg_shapes_fitted`). `arg` = "<w>x<h>" of the canvas.
+        "svg-shapes-fit" => {
+            let fit = arg
+                .split_once('x')
+                .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                .ok_or("the canvas size is missing")?;
+            nvp_io::svg_shapes::import_shapes_fitted(input, fit)
+                .map(|_| Answer::Nothing)
+                .map_err(s)
+        }
+        // The probe for a PDF import: the same import the program then makes itself
+        // (`guardio::read_pdf`). `arg` = "<all|page number from 1>:<dpi>". Answers the page count.
+        "pdf" => {
+            let opts = pdf_options(arg).ok_or("the PDF options are missing")?;
+            nvp_io::pdf_import::import(input, &opts)
+                .map(|d| Answer::Notes(vec![d.page_count.to_string()]))
+                .map_err(s)
+        }
+        "pdf-count" => nvp_io::pdf_import::page_count(input)
+            .map(|n| Answer::Notes(vec![n.to_string()]))
+            .map_err(s),
+        "psd" | "ora" | "kra" | "xcf" | "anim" => {
             let (doc, warnings) = match name {
                 "psd" => nvp_io::psd::import(input).map(|i| (i.doc, i.warnings)),
+                "anim" => nvp_io::animation::import(input).map(|i| (i.doc, i.warnings)),
                 "ora" => nvp_io::openraster::import(input).map(|i| (i.doc, i.warnings)),
+                "xcf" => nvp_io::xcf::import(input).map(|i| (i.doc, i.warnings)),
                 _ => nvp_io::kra::import(input).map(|i| (i.doc, i.warnings)),
             }
             .map_err(s)?;
@@ -571,6 +616,7 @@ fn work(job: &str, input: &Path, out: &Path, target: Option<&Path>) -> Result<An
         "kra-flat" => nvp_io::kra::read_flat(input, false)
             .map(Answer::Plain)
             .map_err(s),
+        "xcf-flat" => nvp_io::xcf::read_flat(input).map(Answer::Plain).map_err(s),
         "raw-preview" => {
             let data = nvp_raw::read_file(input).map_err(|e| e.to_string())?;
             let p = nvp_raw::extract_preview(&data)

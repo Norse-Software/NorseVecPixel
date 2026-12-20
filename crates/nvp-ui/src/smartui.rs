@@ -332,7 +332,7 @@ impl Ui {
         if self.doc.smart(id).is_none() {
             return Err("that layer is not a smart object".into());
         }
-        let obj = smart_from_file(path)?;
+        let obj = self.smart_from_path(path)?;
         self.history
             .execute(Box::new(SetSmart::new(id, obj)), &mut self.doc)
             .map_err(|e| e.to_string())?;
@@ -342,7 +342,7 @@ impl Ui {
     /// Adds a picture or `.nvp` file as a new smart object, centred on the canvas and scaled
     /// down to fit when it is larger (one undo step).
     pub fn place_smart_file(&mut self, path: &Path) -> Result<LayerId, String> {
-        let obj = smart_from_file(path)?;
+        let obj = self.smart_from_path(path)?;
         let (w, h) = obj.native_size();
         let (cw, ch) = self.doc.canvas_size();
         let scale = (cw as f32 / w as f32).min(ch as f32 / h as f32).min(1.0);
@@ -365,6 +365,47 @@ impl Ui {
         self.history.record(Box::new(add));
         self.select_only(id);
         Ok(id)
+    }
+
+    /// What a smart object made of `path` holds (`smart_from_file`), except that an SVG drawing
+    /// becomes an embedded document of its shapes at the drawing's own size, so the smart object
+    /// draws it again sharp when it is enlarged (`Ui::transform_command`). A drawing that
+    /// cannot be read as shapes falls back to a picture.
+    pub fn smart_from_path(&mut self, path: &Path) -> Result<SmartObject, String> {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if (ext == "svg" || ext == "svgz")
+            && let Some(obj) = self.smart_svg_document(path)
+        {
+            return Ok(obj);
+        }
+        smart_from_file(path)
+    }
+
+    /// An SVG drawing as a smart object holding a document of its layers (`None` when it cannot
+    /// be read as shapes or holds nothing).
+    fn smart_svg_document(&mut self, path: &Path) -> Option<SmartObject> {
+        let found = crate::guardio::read_svg_shapes(path).ok()?;
+        let (w, h) = found.size;
+        if w == 0 || h == 0 || w > nvp_core::MAX_SMART_SIDE || h > nvp_core::MAX_SMART_SIDE {
+            return None;
+        }
+        let mut inner = Document::new(w, h, self.doc.dpi);
+        // The drawing is built by the ordinary SVG import, into the new document.
+        std::mem::swap(&mut self.doc, &mut inner);
+        let built = self.build_svg(found, None, crate::svgimport::Place::HERE);
+        std::mem::swap(&mut self.doc, &mut inner);
+        let built = built.ok()?;
+        if built.top.is_empty() {
+            return None;
+        }
+        let name = path.file_name().map_or_else(
+            || "Contents".to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        nvp_raster::smart_object(name, inner).ok()
     }
 
     /// Writes the contents of smart object `id` to a file: a `.nvp` file gets the embedded

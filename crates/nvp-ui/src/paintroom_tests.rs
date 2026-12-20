@@ -194,13 +194,21 @@ fn a_rasterised_shape_takes_paint_beyond_its_left_edge() {
         vec![nvp_vector::rectangle(300.0, 100.0, 450.0, 250.0)],
     );
     let id = ui.selected.expect("the new shape is selected");
+    // Painting never rasterises a shape by itself (it paints on a new layer): rasterise it
+    // first, as Layer > Rasterise does.
+    assert!(ui.rasterise_vector(id));
+    assert!(ui.doc.vector(id).is_none(), "the shape was rasterised");
     ui.history = nvp_core::History::new();
     ui.tool = Tool::Brush;
     let mut d = Driver::new();
-    // A stroke from outside, left of the box, into it: the shape becomes pixels and the
-    // stroke must not be cut at the box's left edge.
+    // A stroke from outside, left of the box, into it: the stroke must not be cut at the
+    // box's left edge (the pixels only cover the box).
     d.drag(&mut ui, (100.0, 180.0), (380.0, 180.0), 20);
-    assert!(ui.doc.vector(id).is_none(), "the shape was rasterised");
+    assert_eq!(
+        ui.selected,
+        Some(id),
+        "painted on the rasterised shape itself"
+    );
     for x in [110.0, 200.0, 290.0, 350.0] {
         assert!(
             painted(shown_at(&ui, id, (x, 180.0))),

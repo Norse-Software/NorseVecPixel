@@ -266,6 +266,21 @@ const FILTERS: &[(&str, &[Slot])] = &[
             N("ring_size"),
         ],
     ),
+    ("luma_to_alpha", &[]),
+    // Scene colour: 0 = sRGB linear, 1 = ACEScg (AP1), 2 = Rec. 2020 linear.
+    ("colour_transform", &[N("from_space"), N("to_space")]),
+    (
+        "sticker_outline",
+        &[
+            C("color"),
+            N("opacity"),
+            N("width"),
+            C("color2"),
+            N("opacity2"),
+            N("width2"),
+            N("corners"),
+        ],
+    ),
 ];
 
 const EFFECT_KEYS: &[&str] = &[
@@ -296,11 +311,18 @@ const fn colour(name: &'static str, doc: &'static str) -> Param {
     Param::opt(name, Ty::Color, doc)
 }
 
-const TARGET: Param = Param::opt(
+pub(super) const TARGET: Param = Param::opt(
     "target",
     Ty::Layer,
     "The layer (or group) it should affect: it is put in a group with that layer so only it \
      changes. Without it the new layer goes on top and affects everything below.",
+);
+
+pub(super) const USE_SELECTION: Param = Param::opt(
+    "use_selection",
+    Ty::Bool,
+    "Default true: a pixel selection becomes the new layer's mask and is dropped, in the same \
+     undo step (as in the program). false keeps the selection and adds no mask.",
 );
 
 const ADJ_KIND: Param = Param::req(
@@ -395,13 +417,17 @@ macro_rules! filter_settings {
             num("softness", "vignette: 0 to 1.5."),
             num("threshold", "bloom: 0 to 1; dust_scratches: 0 to 1 (a pixel is replaced only when it differs from the window median by more than this)."),
             num("intensity", "bloom: 0 to 3; lens_flare: brightness 0 to 4."),
-            colour("color", "outer_glow, drop_shadow, inner_shade, color_overlay, stroke, satin; lens_flare: the colour of the light."),
-            num("opacity", "styles: 0 to 1."),
+            colour("color", "outer_glow, drop_shadow, inner_shade, color_overlay, stroke, satin; lens_flare: the colour of the light; sticker_outline: the colour of the inner ring."),
+            num("opacity", "styles: 0 to 1; sticker_outline: of the inner ring."),
             num("spread", "outer_glow, drop_shadow, satin: 0 to 1; lens_flare: how far the ghosts spread along the line through the middle of the picture, 0 to 2."),
             num("choke", "inner_shade: 0 to 1."),
             num("dx", "drop_shadow, inner_shade, satin, bevel: offset in pixels, -200 to 200."),
             num("dy", "the same, downwards."),
-            num("width", "stroke: 0 to 16 pixels."),
+            num("width", "stroke: 0 to 16 pixels; sticker_outline: width of the inner ring, 0 to 256 pixels (the ring is laid behind the picture, round the pixels whose alpha is at least one half)."),
+            colour("color2", "sticker_outline: colour of the outer ring (the cut line), laid beneath the inner ring."),
+            num("opacity2", "sticker_outline: opacity of the outer ring, 0 to 1 (0 = no outer ring)."),
+            num("width2", "sticker_outline: how far the outer ring reaches beyond the inner ring, 0 to 256 pixels."),
+            num("corners", "sticker_outline: 0 round corners (an offset of the shape), 1 hard, square corners."),
             num("position", "stroke: 0 outside, 1 inside, 2 centred."),
             colour("from", "gradient_overlay: first colour."),
             colour("to", "gradient_overlay: last colour."),
@@ -440,6 +466,8 @@ macro_rules! filter_settings {
             num("falloff", "lens_flare: how quickly the main glow fades, 0.5 to 4 (larger = tighter)."),
             num("ring", "lens_flare: strength of the halo ring round the light, 0 to 4 (0 = no ring, 1 = the style's own ring; the classic style starts at 0.5)."),
             num("ring_size", "lens_flare: scale of the halo ring's radius, 0.2 to 4 (1 = the style's own ring)."),
+            num("from_space", "colour_transform: the linear space the values are in: 0 sRGB linear, 1 ACEScg (AP1), 2 Rec. 2020 linear."),
+            num("to_space", "colour_transform: the linear space they are carried into (0, 1 or 2 as from_space)."),
         ]
     };
 }
@@ -472,7 +500,12 @@ macro_rules! cat {
 }
 
 const ADJ_ADD: &[Param] = cat!(
-    [ADJ_KIND, TARGET, Param::opt("name", Ty::Str, "Layer name.")],
+    [
+        ADJ_KIND,
+        TARGET,
+        Param::opt("name", Ty::Str, "Layer name."),
+        USE_SELECTION
+    ],
     adj_settings!()
 );
 const ADJ_SET: &[Param] = cat!(
@@ -483,7 +516,8 @@ const FILTER_ADD: &[Param] = cat!(
     [
         FILTER_KIND,
         TARGET,
-        Param::opt("name", Ty::Str, "Layer name.")
+        Param::opt("name", Ty::Str, "Layer name."),
+        USE_SELECTION
     ],
     filter_settings!()
 );
@@ -541,7 +575,9 @@ pub static SPECS: &[Spec] = &[
         group: Group::Edit,
         summary: "Add a live adjustment layer (brightness, curves, hue ...).",
         help: "It changes what is below it and can be edited later with adjustment_set. Give \
-               only the settings that belong to the kind (adjustment_kinds). Returns its id.",
+               only the settings that belong to the kind (adjustment_kinds). With a pixel \
+               selection the selection becomes its mask and is dropped (use_selection: false \
+               keeps it). Returns its id and whether it got a mask.",
         params: ADJ_ADD,
         needs_doc: true,
         changes_doc: true,
@@ -564,7 +600,9 @@ pub static SPECS: &[Spec] = &[
         group: Group::Edit,
         summary: "Add a live filter layer (blur, noise, glow, shadow ...).",
         help: "It filters what is below it and can be edited later with filter_set. Give only \
-               the settings that belong to the filter (filter_kinds). Returns its id.",
+               the settings that belong to the filter (filter_kinds). With a pixel selection \
+               the selection becomes its mask and is dropped (use_selection: false keeps it). \
+               Returns its id and whether it got a mask.",
         params: FILTER_ADD,
         needs_doc: true,
         changes_doc: true,
@@ -707,6 +745,12 @@ fn all_adjust_names() -> Vec<&'static str> {
 }
 
 fn filter_slots(kind: &str) -> Result<&'static [Slot], ApiError> {
+    if nvp_core::FxKind::parse(kind).is_some() {
+        return Err(ApiError::new(format!(
+            "{kind} is a library effect: use effect_add and effect_set (effect_list lists its \
+             settings)"
+        )));
+    }
     FILTERS
         .iter()
         .find(|(k, _)| *k == kind)
@@ -994,7 +1038,7 @@ fn build_adjustment(
         .ok_or_else(|| ApiError::new(format!("{kind}: the settings do not fit")))
 }
 
-fn point_at(ui: &mut Ui, args: &Args) -> Result<(), ApiError> {
+pub(super) fn point_at(ui: &mut Ui, args: &Args) -> Result<(), ApiError> {
     if args.has("target") {
         let t = args.layer(ui, "target")?;
         ui.selected = Some(t);
@@ -1053,6 +1097,7 @@ fn adjustment_add(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
             "New adjustment layer",
             move |parent| Box::new(AddAdjustmentLayer::new(parent, name, adj)),
             true,
+            a.flag("use_selection").unwrap_or(true),
         )
         .ok_or_else(|| {
             ApiError::new(
@@ -1061,7 +1106,10 @@ fn adjustment_add(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
                     .unwrap_or_else(|| "could not add the layer".into()),
             )
         })?;
-    Ok(Out::json(json!({"ok": true, "layer": new.0})))
+    let masked = ui.doc.mask(new).is_some();
+    Ok(Out::json(
+        json!({"ok": true, "layer": new.0, "masked": masked}),
+    ))
 }
 
 fn adjustment_set(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
@@ -1098,6 +1146,7 @@ fn filter_add(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
             "New filter layer",
             move |parent| Box::new(AddFilterLayer::new(parent, name, filter)),
             true,
+            a.flag("use_selection").unwrap_or(true),
         )
         .ok_or_else(|| {
             ApiError::new(
@@ -1106,7 +1155,10 @@ fn filter_add(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
                     .unwrap_or_else(|| "could not add the layer".into()),
             )
         })?;
-    Ok(Out::json(json!({"ok": true, "layer": new.0})))
+    let masked = ui.doc.mask(new).is_some();
+    Ok(Out::json(
+        json!({"ok": true, "layer": new.0, "masked": masked}),
+    ))
 }
 
 fn filter_set(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
@@ -1269,6 +1321,9 @@ pub(super) fn adjustment_json(a: &Adjustment) -> Value {
 
 /// A live filter (or effect) as `{kind, settings...}` with the names `filter_set` takes.
 pub(super) fn filter_json(f: &Filter) -> Value {
+    if let Filter::Fx(fx) = f {
+        return super::fxlibrary::fx_json(fx);
+    }
     let kind = f.kind();
     let mut m = filter_slots(kind)
         .map(|s| settings_json(s, &f.params()))
@@ -1291,7 +1346,11 @@ pub(super) fn effects_json(e: &LayerEffects) -> Value {
 #[cfg(test)]
 pub(super) fn tables_are_consistent() {
     // Every kind in the program has a table and the numbers line up with `params()`.
-    for kind in nvp_core::filter::KINDS {
+    // Library effects have their own table (nvp_core::fxlib) and commands (effect_*).
+    for kind in nvp_core::filter::KINDS
+        .iter()
+        .filter(|k| nvp_core::FxKind::parse(k).is_none())
+    {
         let slots = filter_slots(kind).expect("a table for every filter kind");
         let d = Filter::default_for(kind).expect("default").params();
         assert_eq!(

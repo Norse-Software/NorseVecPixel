@@ -1,0 +1,33 @@
+[package]
+name = "nvp-video"
+description = "Video and animation export: render pipeline, encoders (AV1, ProRes 4444, NVENC, external ffmpeg), containers (MP4/MOV, Matroska/WebM), sound mixdown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Adapted from the video crate of a sibling program by the same author (MIT); see
+# docs/PROVENANCE.md and the module comments.
+
+[features]
+default = ["prores", "nvenc"]
+# Built-in ProRes 4444 writer (vendored pure-Rust encoder, MIT). See docs/VIDEO_EXPORT.md for the
+# licensing note; turn it off to build without it.
+prores = ["dep:oxideav-prores", "dep:oxideav-core"]
+# NVIDIA NVENC, opened with dlopen at run time (nothing is linked or bundled).
+nvenc = ["dep:libloading"]
+
+[dependencies]
+nvp-io.workspace = true
+# Pure Rust AV1 (BSD-2-Clause), already in the tree through AVIF export. No `asm` (needs nasm).
+rav1e = { version = "0.8", default-features = false, features = ["threading"] }
+thiserror = "2"
+# Fast PNG frames for sequences (the version the `image` crate uses).
+png = "0.18"
+oxideav-prores = { path = "../../third_party/oxideav-prores", optional = true }
+oxideav-core = { version = "=0.1.42", optional = true }
+libloading = { version = "0.8", optional = true }
+
+[lints]
+workspace = true

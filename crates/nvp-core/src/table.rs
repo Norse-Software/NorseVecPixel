@@ -29,6 +29,8 @@ pub struct Cell {
     pub col_span: u16,
     /// The cell that covers this one, when it is part of a merged cell.
     pub merged_into: Option<(u16, u16)>,
+    /// The formula this cell shows the value of (`=SUM(A1:A3)`); its text is the value.
+    pub formula: Option<String>,
 }
 
 impl Default for Cell {
@@ -43,6 +45,7 @@ impl Default for Cell {
             row_span: 1,
             col_span: 1,
             merged_into: None,
+            formula: None,
         }
     }
 }
@@ -181,6 +184,7 @@ impl TableData {
             c.col_span = c.col_span.max(1);
         }
         self.fix_merges();
+        self.recalc();
     }
 
     /// Makes the merged cells consistent: a span stays inside the grid and does not run over
@@ -230,6 +234,7 @@ impl TableData {
                             let cell = &mut self.cells[rr * cols + cc];
                             cell.merged_into = Some((r as u16, c as u16));
                             cell.text.text.clear();
+                            cell.formula = None;
                             cell.row_span = 1;
                             cell.col_span = 1;
                         }

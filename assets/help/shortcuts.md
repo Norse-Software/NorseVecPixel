@@ -6,7 +6,7 @@ Edit > Keyboard Shortcuts lists every action that can have a key. Click a key, p
 
 - Tools: `V` Move, `C` Crop, `M` Marquee, `L` Lasso, `W` Wand, `B` Brush, `E` Eraser, `S` Clone, `G` Fill, `U` Shape, `P` Pen, `A` Node, `N` Pencil, `T` Text, `I` Eyedropper, `H` Hand, `O` Artboard, `K` Slice, `F` Text Frame.
 - `Ctrl+K` command palette, `F1` help for the current tool.
-- `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo, `Ctrl+J` duplicate layer, `Ctrl+G` group, `Ctrl+E` merge down.
+- `Ctrl+Z` / `Ctrl+Shift+Z` undo and redo, `Ctrl+J` duplicate layer, `Ctrl+G` group, `Ctrl+E` merge down, `Ctrl+I` invert the layer mask (while typing text it stays italic).
 - `Ctrl+0` fit, `Ctrl+1` actual size, `Tab` hides all panels.
 - `Ctrl+Shift+;` turns snapping on or off (also the magnet button of the options bar).
 - `Ctrl+Left` / `Ctrl+Right` turn the view 15 degrees, `Ctrl+Up` is Reset Canvas Rotation.

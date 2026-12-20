@@ -5,7 +5,7 @@
   <id>no.norsesoftware.norsevecpixel</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
-  <name>Norse Vecpixel</name>
+  <name>VecPixel</name>
   <summary>Modular graphics editor for vector, pixel and layout work</summary>
   <developer id="no.norsesoftware">
     <name>Norse Software</name>
@@ -32,6 +32,30 @@
       <caption>A magazine page in the light Navy colours</caption>
       <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/Norse-Software/NorseVecPixel/main/docs/media/layout-navy-light.png</image>
     </screenshot>
+    <screenshot>
+      <caption>The Effects persona: a timeline with keys, an Inspector and a Library of ready-made animations</caption>
+      <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/Norse-Software/NorseVecPixel/main/docs/media/effects-timeline-navy.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A meme made from a template, with captions that shrink to fit their boxes</caption>
+      <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/Norse-Software/NorseVecPixel/main/docs/media/meme-rose.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>3D layers and an orbiting camera in the Effects persona</caption>
+      <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/Norse-Software/NorseVecPixel/main/docs/media/effects-3d-navy.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A title made from an animation template</caption>
+      <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/Norse-Software/NorseVecPixel/main/docs/media/effects-templates-navy.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Library effects: clouds, wave warp, particles and an old screen</caption>
+      <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/Norse-Software/NorseVecPixel/main/docs/media/effects-library-rose.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The Meme window beside a meme</caption>
+      <image type="source" width="1600" height="1000">https://raw.githubusercontent.com/Norse-Software/NorseVecPixel/main/docs/media/meme-window-navy.png</image>
+    </screenshot>
   </screenshots>
   <launchable type="desktop-id">no.norsesoftware.norsevecpixel.desktop</launchable>
   <icon type="stock">no.norsesoftware.norsevecpixel</icon>
@@ -46,8 +70,15 @@
   <provides>
     <binary>norsevecpixel</binary>
     <mediatype>image/png</mediatype>
+    <mediatype>application/pdf</mediatype>
+    <mediatype>application/illustrator</mediatype>
+    <mediatype>image/x-eps</mediatype>
+    <mediatype>application/postscript</mediatype>
+    <mediatype>image/vnd.dxf</mediatype>
     <mediatype>image/jpeg</mediatype>
     <mediatype>image/webp</mediatype>
+    <mediatype>image/gif</mediatype>
+    <mediatype>image/jxl</mediatype>
     <mediatype>image/tiff</mediatype>
     <mediatype>image/svg+xml</mediatype>
     <mediatype>image/svg+xml-compressed</mediatype>
@@ -56,6 +87,7 @@
     <mediatype>image/vnd.radiance</mediatype>
     <mediatype>image/openraster</mediatype>
     <mediatype>application/x-krita</mediatype>
+    <mediatype>image/x-xcf</mediatype>
     <mediatype>application/x-norsevecpixel-document</mediatype>
     <mediatype>image/x-adobe-dng</mediatype>
     <mediatype>image/x-canon-cr2</mediatype>
@@ -80,6 +112,16 @@
   <content_rating type="oars-1.1"/>
   <!-- Newest first. The version is [workspace.package] version in Cargo.toml (YEAR.MONTH.N[-tag]). -->
   <releases>
+    <release version="26.12.4-alpha" date="2026-12-20" type="development">
+      <description>
+        <p>The program is listed as VecPixel in application menus. Develop opens iPhone ProRAW files at the right brightness (the file's own tone map is read), with noise reduction on by default, and no longer opens behind the New Document window. Everything from 26.12.3-alpha is included: the Effects persona, memes and stickers, expressions, rigging and more.</p>
+      </description>
+    </release>
+    <release version="26.12.3-alpha" date="2026-12-12" type="development">
+      <description>
+        <p>The Effects persona for motion graphics (timeline, graph editor, 3D layers and cameras, animation templates, an effects library, a render queue with video export and sound, Lottie), memes and stickers, merging pictures (HDR, focus stack, panorama), scene colour for 32-bit documents, scripts and plugin interface 2, PDF, EPS, DXF, layered .kra and .xcf import, data merge and preflight. Also: faster compositing of many layers, sharper text, tables and picture frames when shown larger, equal-spacing snapping, quick mask loop fill, selections as masks of new adjustment layers, and recovery copies when the graphics device is lost. Also: your own named swatch palettes kept for every document, a hardened pen thread, animated GIF/APNG/WebP and JPEG XL, AVIF and animated export, pen pressure curves, tablet pad buttons and touch gestures, SVG and web-page clipboard pictures, and an AI window with progress, history, prompt library and variations.</p>
+      </description>
+    </release>
     <release version="26.12.2-alpha" date="2026-12-03" type="development">
       <description>
         <p>The Pencil keeps its brush (dots, stars, taper) when drawn with a pen.</p>

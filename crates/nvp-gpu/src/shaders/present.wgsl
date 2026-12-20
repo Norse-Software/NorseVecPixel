@@ -23,7 +23,9 @@ struct Present {
     lut_n: f32,          // grid points per side of the table
     filter_enc: u32,     // 1 = filtered reads mix sRGB-encoded values (an sRGB-blended document)
     tex_k: vec2<f32>,    // texture size / document size (1 unless the picture is a reduced copy)
-    pad2: vec2<f32>,
+    scene_on: u32,       // 1 = the picture goes through the view transform (view.wgsl, VIEW)
+    pad2: f32,
+    sv: SceneView,       // the view transform's matrix, exposure and gamma
 }
 
 @group(0) @binding(0) var doc_tex: texture_2d<f32>;
@@ -144,6 +146,11 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let grey = select(0.902, 0.812, odd);
     let checker = srgb_to_linear(vec3<f32>(grey));
     var pic = c.rgb * exp2(u.exposure);
+    if (u.scene_on == 1u) {
+        // Scene-referred view (a float document): working values -> display values, shown as
+        // the linear light the rest of this shader works with.
+        pic = srgb_to_linear(sv_encode(pic, u.sv, true));
+    }
     if (u.lut_on == 1u) {
         // Through the view table: sRGB-encoded in, the screen's colour out.
         let e = linear_to_srgb(pic);

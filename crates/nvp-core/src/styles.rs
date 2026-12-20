@@ -38,6 +38,8 @@ pub struct ParaStyle {
 pub struct StyleSheet {
     pub chars: Vec<CharStyle>,
     pub paras: Vec<ParaStyle>,
+    /// Named looks for whole tables (see `tablestyle`).
+    pub tables: Vec<crate::tablestyle::TableStyle>,
     next_id: u32,
 }
 
@@ -50,10 +52,10 @@ pub fn clean_name(name: &str) -> String {
 
 impl StyleSheet {
     pub fn is_empty(&self) -> bool {
-        self.chars.is_empty() && self.paras.is_empty()
+        self.chars.is_empty() && self.paras.is_empty() && self.tables.is_empty()
     }
 
-    fn take_id(&mut self) -> u32 {
+    pub(crate) fn take_id(&mut self) -> u32 {
         self.next_id += 1;
         self.next_id
     }
@@ -237,6 +239,7 @@ impl StyleSheet {
     pub fn sanitize(&mut self) {
         self.chars.truncate(MAX_STYLES);
         self.paras.truncate(MAX_STYLES);
+        self.tables.truncate(MAX_STYLES);
         let mut seen: Vec<u32> = Vec::new();
         self.chars.retain(|s| {
             let fresh = s.id != 0 && !seen.contains(&s.id);
@@ -248,6 +251,14 @@ impl StyleSheet {
             seen.push(s.id);
             fresh
         });
+        self.tables.retain(|s| {
+            let fresh = s.id != 0 && !seen.contains(&s.id);
+            seen.push(s.id);
+            fresh
+        });
+        for s in &mut self.tables {
+            s.sanitize();
+        }
         for s in &mut self.chars {
             s.name = clean_name(&s.name);
             s.look.style = None;

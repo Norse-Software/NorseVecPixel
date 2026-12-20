@@ -37,11 +37,11 @@ const MAX_DEPTH: usize = 32;
 /// Largest `stack.xml`, uncompressed.
 const MAX_XML: u64 = 8 << 20;
 /// Largest single entry, compressed or not.
-const MAX_ENTRY: u64 = 512 << 20;
+pub(crate) const MAX_ENTRY: u64 = 512 << 20;
 /// Most bytes read out of the archive in total (after decompression).
 const MAX_TOTAL: u64 = 2 << 30;
 /// Most pixels decoded over all layers together.
-const PIXEL_BUDGET: u64 = 1_500_000_000;
+pub(crate) const PIXEL_BUDGET: u64 = 1_500_000_000;
 /// Most entries in the archive.
 const MAX_ENTRIES: usize = 20_000;
 
@@ -79,6 +79,13 @@ impl<'a> Archive<'a> {
         })
     }
 
+    /// The names of all entries.
+    pub(crate) fn names(&self) -> Vec<(usize, String)> {
+        (0..self.zip.len())
+            .filter_map(|i| self.zip.name_for_index(i).map(|n| (i, n.to_string())))
+            .collect()
+    }
+
     pub(crate) fn has(&self, name: &str) -> bool {
         self.zip.index_for_name(name).is_some()
     }
@@ -87,11 +94,17 @@ impl<'a> Archive<'a> {
     /// entries are understood; the declared size is checked first and the inflater is given a
     /// hard limit, so a small file cannot expand into memory.
     pub(crate) fn read(&mut self, name: &str, cap: u64) -> Result<Vec<u8>, IoError> {
-        let cap = cap.min(MAX_ENTRY).min(self.left);
         let idx = self
             .zip
             .index_for_name(name)
             .ok_or_else(|| corrupt(format!("the file has no \"{name}\" entry")))?;
+        self.read_at(idx, name, cap)
+    }
+
+    /// Like `read` for the entry at position `idx` (for names the zip reader cannot look up
+    /// again, such as ones that are not valid UTF-8).
+    pub(crate) fn read_at(&mut self, idx: usize, name: &str, cap: u64) -> Result<Vec<u8>, IoError> {
+        let cap = cap.min(MAX_ENTRY).min(self.left);
         let mut entry = self
             .zip
             .by_index_raw(idx)
@@ -264,18 +277,18 @@ struct Reader<'a, 'b> {
     missing: usize,
 }
 
-fn attr<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
     n.attribute(name)
 }
 
-fn int_attr(n: Node, name: &str) -> i64 {
+pub(crate) fn int_attr(n: Node, name: &str) -> i64 {
     attr(n, name)
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| v.is_finite())
         .map_or(0, |v| v.round().clamp(-1e9, 1e9) as i64)
 }
 
-fn clean_name(raw: Option<&str>, fallback: &str) -> String {
+pub(crate) fn clean_name(raw: Option<&str>, fallback: &str) -> String {
     let s: String = raw
         .unwrap_or("")
         .chars()

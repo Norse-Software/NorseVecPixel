@@ -363,6 +363,45 @@ pub struct StrokeOpts {
     /// It lives here so that the many places that build a `StrokeStyle` keep working; it does
     /// NOT make the stroke "special" (see `is_plain`).
     pub dash_offset: f32,
+    /// Trim paths: only a part of each path is stroked ("draw on"); `None` = all of it.
+    pub trim: Option<Trim>,
+}
+
+/// The part of each path that is stroked: from `start` to `end` (shares of the path's length,
+/// 0..=1), the whole range moved along by `offset` (turns; it wraps around, so a closed path
+/// shows a piece crossing its start point and an open path two pieces).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trim {
+    pub start: f32,
+    pub end: f32,
+    pub offset: f32,
+}
+
+impl Default for Trim {
+    fn default() -> Self {
+        Trim {
+            start: 0.0,
+            end: 1.0,
+            offset: 0.0,
+        }
+    }
+}
+
+impl Trim {
+    pub fn cleaned(self) -> Trim {
+        let f =
+            |v: f32, lo: f32, hi: f32, or: f32| if v.is_finite() { v.clamp(lo, hi) } else { or };
+        Trim {
+            start: f(self.start, 0.0, 1.0, 0.0),
+            end: f(self.end, 0.0, 1.0, 1.0),
+            offset: f(self.offset, -1000.0, 1000.0, 0.0),
+        }
+    }
+
+    /// Whether every path is stroked whole.
+    pub fn is_full(&self) -> bool {
+        self.start <= 0.0 && self.end >= 1.0
+    }
 }
 
 impl StrokeOpts {
@@ -378,6 +417,7 @@ impl StrokeOpts {
         if !self.dash_offset.is_finite() {
             self.dash_offset = 0.0;
         }
+        self.trim = self.trim.map(Trim::cleaned).filter(|t| !t.is_full());
         self.dash_offset = self.dash_offset.clamp(-1.0e6, 1.0e6);
         for a in [&mut self.arrow_start, &mut self.arrow_end]
             .into_iter()
@@ -490,6 +530,73 @@ fn trim_end(nodes: &mut Vec<Node>, amount: f32) {
 
 fn reversed(nodes: &[Node]) -> Vec<Node> {
     crate::vector::reverse_nodes(nodes)
+}
+
+/// The nodes of an open path from `a` to `b` pixels along it (0 <= a < b <= its length).
+fn cut_open(nodes: &[Node], a: f32, b: f32) -> Vec<Node> {
+    let total: f32 = nodes.windows(2).map(|w| seg_len(&w[0], &w[1])).sum();
+    let mut out = nodes.to_vec();
+    if b < total {
+        trim_end(&mut out, total - b);
+    }
+    if a > 0.0 {
+        let mut r = reversed(&out);
+        trim_end(&mut r, a);
+        out = reversed(&r);
+    }
+    out
+}
+
+/// The parts of `paths` a trim keeps (each path trimmed on its own, as open paths).
+pub fn trim_paths(paths: &[SubPath], trim: Trim) -> Vec<SubPath> {
+    let trim = trim.cleaned();
+    let mut out = Vec::new();
+    let (lo, hi) = (trim.start.min(trim.end), trim.start.max(trim.end));
+    let span = hi - lo;
+    if span <= 0.0 {
+        return out;
+    }
+    for p in paths {
+        if p.nodes.len() < 2 {
+            continue;
+        }
+        // A closed path as an open one that comes back to its first node.
+        let mut ring = p.nodes.clone();
+        if p.closed {
+            ring.push(Node {
+                h_out: None,
+                ..p.nodes[0]
+            });
+        }
+        let total: f32 = ring.windows(2).map(|w| seg_len(&w[0], &w[1])).sum();
+        if total <= 1e-6 {
+            continue;
+        }
+        let s0 = lo + trim.offset;
+        let start = s0 - s0.floor();
+        let end = start + span;
+        let piece = |a: f32, b: f32, nodes: &[Node]| SubPath {
+            nodes: cut_open(nodes, a, b),
+            closed: false,
+        };
+        if span >= 1.0 {
+            out.push(p.clone());
+        } else if end <= 1.0 {
+            out.push(piece(start * total, end * total, &ring));
+        } else if p.closed {
+            // Across the start point: the ring twice over.
+            let mut twice = ring.clone();
+            let j = ring.len() - 1;
+            twice[j].h_out = p.nodes[0].h_out;
+            twice.extend(ring.iter().skip(1).copied());
+            out.push(piece(start * total, end * total, &twice));
+        } else {
+            out.push(piece(start * total, total, &ring));
+            out.push(piece(0.0, (end - 1.0) * total, &ring));
+        }
+    }
+    out.retain(|p| p.nodes.len() >= 2);
+    out
 }
 
 /// The end of an open path and the direction it is travelling there (unit vector).
@@ -670,7 +777,10 @@ pub fn plan(paths: &[SubPath], s: &StrokeStyle) -> Plan {
     } else {
         s.width * 2.0
     };
-    let mut body_paths: Vec<SubPath> = paths.to_vec();
+    let mut body_paths: Vec<SubPath> = match s.opts.trim {
+        Some(t) if !t.is_full() => trim_paths(paths, t),
+        _ => paths.to_vec(),
+    };
     let mut arrows: Vec<Vec<P>> = Vec::new();
     if s.opts.arrow_start.is_some() || s.opts.arrow_end.is_some() {
         let ends = [

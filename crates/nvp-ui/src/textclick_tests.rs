@@ -39,20 +39,20 @@ pub(crate) fn screen(p: (f32, f32)) -> egui::Pos2 {
 }
 
 /// Drives the window parts that matter, one frame per call, with a clock.
-struct Driver {
-    ctx: egui::Context,
-    time: f64,
+pub(crate) struct Driver {
+    pub(crate) ctx: egui::Context,
+    pub(crate) time: f64,
 }
 
 impl Driver {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             ctx: egui::Context::default(),
             time: 1.0,
         }
     }
 
-    fn frame(&mut self, ui: &mut Ui, events: Vec<egui::Event>) {
+    pub(crate) fn frame(&mut self, ui: &mut Ui, events: Vec<egui::Event>) {
         self.time += 0.03;
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -72,7 +72,7 @@ impl Driver {
         out.textures_delta.clear();
     }
 
-    fn button(p: egui::Pos2, pressed: bool) -> egui::Event {
+    pub(crate) fn button(p: egui::Pos2, pressed: bool) -> egui::Event {
         egui::Event::PointerButton {
             pos: p,
             button: egui::PointerButton::Primary,
@@ -81,22 +81,22 @@ impl Driver {
         }
     }
 
-    fn press(&mut self, ui: &mut Ui, at: (f32, f32)) {
+    pub(crate) fn press(&mut self, ui: &mut Ui, at: (f32, f32)) {
         let p = screen(at);
         self.frame(ui, vec![egui::Event::PointerMoved(p)]);
         self.frame(ui, vec![Self::button(p, true)]);
     }
 
-    fn move_to(&mut self, ui: &mut Ui, at: (f32, f32)) {
+    pub(crate) fn move_to(&mut self, ui: &mut Ui, at: (f32, f32)) {
         self.frame(ui, vec![egui::Event::PointerMoved(screen(at))]);
     }
 
-    fn release(&mut self, ui: &mut Ui, at: (f32, f32)) {
+    pub(crate) fn release(&mut self, ui: &mut Ui, at: (f32, f32)) {
         self.frame(ui, vec![Self::button(screen(at), false)]);
         self.frame(ui, vec![]);
     }
 
-    fn click(&mut self, ui: &mut Ui, at: (f32, f32)) {
+    pub(crate) fn click(&mut self, ui: &mut Ui, at: (f32, f32)) {
         self.press(ui, at);
         self.frame(ui, vec![Self::button(screen(at), false)]);
     }

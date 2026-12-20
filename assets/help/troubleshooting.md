@@ -15,6 +15,8 @@ Documents with unsaved changes are copied to a recovery folder every few minutes
 
 Run `norsevecpixel --gpu-info` to see which graphics devices were found. A message that a canvas or picture is too big for the graphics card means it exceeds the texture limit; see [performance](topic:performance). The status bar shows the active GPU name; "llvmpipe" means software rendering.
 
+If the graphics driver resets or the GPU stops responding while the program runs, the window cannot draw any more: the program writes a recovery copy of every document with unsaved changes, says so in a notification (with "Start again", where the desktop offers it), and closes. Start it again and the recovery window offers the documents. When the graphics card only runs out of memory, the copies are written too and a message asks you to save; the program keeps running.
+
 ## Pictures do not paste
 
 Copying and pasting pictures (not text) uses the desktop's clipboard tools: install `wl-clipboard` on Wayland or `xclip` on X11. See [files and formats](topic:files-and-formats).

@@ -232,7 +232,11 @@ pub fn mask_items(ui: &mut egui::Ui, app: &mut Ui) {
     }
     ui.separator();
     if ui
-        .add_enabled(has_mask, Button::new("Invert Mask"))
+        .add_enabled(
+            has_mask,
+            Button::new("Invert Mask")
+                .shortcut_text(app.keymap.hint(Action::InvertMask).trim().to_string()),
+        )
         .clicked()
     {
         app.invert_mask();
@@ -295,9 +299,9 @@ pub fn mask_items(ui: &mut egui::Ui, app: &mut Ui) {
 /// most of it scrolled behind a scroll bar that does not show at rest, and the rows after
 /// Shape looked cut off by the window edge. A submenu therefore asks for the window's height
 /// (egui moves it up to fit the window), and the scroll bar shows at rest.
-fn top_menu(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+fn top_menu(ui: &mut egui::Ui, title: &'static str, add: impl FnOnce(&mut egui::Ui)) {
     let submenu = egui::containers::menu::is_in_menu(ui);
-    ui.menu_button(title, |ui| {
+    ui.menu_button(crate::lang::menu_title(title), |ui| {
         let window = ui.ctx().content_rect();
         let bottom = window.bottom();
         let top = if submenu {
@@ -320,11 +324,14 @@ fn top_menu(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 pub fn menu_bar(ui: &mut egui::Ui, app: &mut Ui) {
     egui::MenuBar::new().ui(ui, |ui| {
         // The logo (opens About) at the start of the row; the document state and the Autosave
-        // switch at its end (topbar.rs).
-        crate::topbar::logo(ui, app);
-        ui.add_space(6.0);
-        menu_items(ui, app);
-        crate::topbar::document_state(ui, app);
+        // switch at its end (topbar.rs). The row is mirrored when the interface runs right to
+        // left.
+        crate::lang::mirrored_row(ui, |ui| {
+            crate::topbar::logo(ui, app);
+            ui.add_space(6.0);
+            menu_items(ui, app);
+            crate::topbar::document_state(ui, app);
+        });
     });
 }
 
@@ -352,6 +359,16 @@ pub fn menu_items(ui: &mut egui::Ui, app: &mut Ui) {
             app.request(Request::Open);
             ui.close();
         }
+        ui.menu_button("Open Example", |ui| {
+            for (id, title, _) in crate::effectexamples::EXAMPLES {
+                if ui.button(title).clicked() {
+                    if let Err(e) = app.open_example(id) {
+                        app.message = Some(e);
+                    }
+                    ui.close();
+                }
+            }
+        });
         ui.menu_button("Open Recent", |ui| {
             let recent: Vec<_> = app.recent.paths().to_vec();
             if recent.is_empty() {
@@ -446,6 +463,22 @@ pub fn menu_items(ui: &mut egui::Ui, app: &mut Ui) {
             ui.close();
         }
         if ui
+            .add_enabled(app.has_document, Button::new("Export Lottie…"))
+            .on_hover_text("Writes the animation as Lottie JSON for web and app players")
+            .clicked()
+        {
+            app.ask_for_path(FileAction::ExportLottie);
+            ui.close();
+        }
+        if ui
+            .button("Import Lottie…")
+            .on_hover_text("Opens a Lottie JSON animation as a new document")
+            .clicked()
+        {
+            app.ask_for_path(FileAction::ImportLottie);
+            ui.close();
+        }
+        if ui
             .add_enabled(
                 app.has_document,
                 item(format!("Print…{}", app.keymap.hint(Action::Print))),
@@ -462,6 +495,14 @@ pub fn menu_items(ui: &mut egui::Ui, app: &mut Ui) {
             .clicked()
         {
             app.macros.batch.open = true;
+            ui.close();
+        }
+        if ui
+            .button("Render Queue…")
+            .on_hover_text("Videos, animated pictures and picture sequences of the timeline")
+            .clicked()
+        {
+            app.render_queue.open = true;
             ui.close();
         }
         ui.separator();
@@ -712,6 +753,31 @@ pub fn menu_items(ui: &mut egui::Ui, app: &mut Ui) {
                 app.paste_as_new_document();
                 ui.close();
             }
+            if ui
+                .add_enabled(
+                    app.has_document && app.clip_backend.available(),
+                    Button::new("Copy Meme"),
+                )
+                .on_hover_text("The whole picture goes to the clipboard as PNG, ready to paste into a chat")
+                .on_disabled_hover_text("Needs a document and wl-clipboard (Wayland) or xclip (X11)")
+                .clicked()
+            {
+                app.copy_meme_notice();
+                ui.close();
+            }
+            ui.separator();
+            let mut vector = app.settings.clipboard_vector;
+            if ui
+                .checkbox(&mut vector, "Copy vector layers as SVG")
+                .on_hover_text(
+                    "On: copied shapes and text reach other programs as editable SVG. \
+                     Off: always as a picture (PNG).",
+                )
+                .changed()
+            {
+                app.settings.clipboard_vector = vector;
+                app.settings.save(app.settings_file.as_deref());
+            }
         });
         top_menu(ui, "Document", |ui| {
             if ui
@@ -719,6 +785,30 @@ pub fn menu_items(ui: &mut egui::Ui, app: &mut Ui) {
                 .clicked()
             {
                 app.info_dialog = Some(app.doc.info().clone());
+                ui.close();
+            }
+            if ui
+                .add_enabled(app.has_document, Button::new("Data Merge…"))
+                .on_hover_text("Fill {Column} placeholders from a CSV, TSV or JSON file")
+                .clicked()
+            {
+                app.merge.open = true;
+                ui.close();
+            }
+            if ui
+                .add_enabled(app.has_document, Button::new("Preflight…"))
+                .on_hover_text("Check fonts, resolution, overset text, bleed and more")
+                .clicked()
+            {
+                app.flight.preflight_open = true;
+                ui.close();
+            }
+            if ui
+                .add_enabled(app.has_document, Button::new("Package…"))
+                .on_hover_text("Collect the document, its fonts and linked files")
+                .clicked()
+            {
+                app.flight.package_open = true;
                 ui.close();
             }
             ui.separator();
@@ -1531,6 +1621,24 @@ pub fn menu_items(ui: &mut egui::Ui, app: &mut Ui) {
                     ui.close();
                 }
             }
+            ui.menu_button("Merge Pictures", |ui| {
+                for (label, method) in [
+                    ("HDR Merge…", crate::mergepics::Method::Hdr),
+                    ("Focus Stack…", crate::mergepics::Method::Focus),
+                    ("Image Stack…", crate::mergepics::Method::Stack),
+                    ("Panorama…", crate::mergepics::Method::Panorama),
+                    ("Auto-Align Layers…", crate::mergepics::Method::Align),
+                ] {
+                    if ui
+                        .add_enabled(app.has_document, Button::new(label))
+                        .on_hover_text(method.about())
+                        .clicked()
+                    {
+                        app.open_merge_dialog(method);
+                        ui.close();
+                    }
+                }
+            });
             ui.menu_button("Frequency Separation", |ui| {
                 ui.label("Splits the layer into a blurred low layer and a detail layer");
                 ui.add(
@@ -1623,6 +1731,12 @@ pub fn menu_items(ui: &mut egui::Ui, app: &mut Ui) {
             crate::modeui::toggle_gamut(app);
             ui.close();
         }
+        let float = app.has_document && app.doc.is_float();
+        ui.add_enabled_ui(float, |ui| {
+            ui.menu_button("View Transform", |ui| crate::sceneui::view_menu(ui, app))
+                .response
+                .on_disabled_hover_text("For 32-bit float documents");
+        });
         ui.separator();
         if ui.add(item("Toggle UI    Tab")).clicked() {
             app.show_ui = !app.show_ui;
@@ -1753,7 +1867,7 @@ pub fn menu_items(ui: &mut egui::Ui, app: &mut Ui) {
                         ui.checkbox(&mut aids.rulers[p.index()], p.label());
                     }
                     ui.separator();
-                    ui.weak("Each persona (Vector, Pixel, Layout, Export) remembers its own choice");
+                    ui.weak("Each persona (Vector, Pixel, Layout) remembers its own choice");
                 });
                 ui.checkbox(&mut aids.guides, format!("Show Guides{}", app.keymap.hint(Action::ToggleGuides)));
                 ui.checkbox(&mut aids.guides_locked, "Lock Guides");
@@ -1811,6 +1925,8 @@ pub fn menu_items(ui: &mut egui::Ui, app: &mut Ui) {
                     ui.checkbox(&mut aids.snap.to_grid, "To grid (while it is shown)");
                     ui.checkbox(&mut aids.snap.to_layers, "To other layers");
                     ui.checkbox(&mut aids.snap.to_canvas, "To page edges and centre");
+                    ui.checkbox(&mut aids.snap.to_spacing, "To equal spacing")
+                        .on_hover_text("While the Move tool drags, keep the same gap on both sides of neighbouring layers, or repeat a gap of a row");
                     ui.checkbox(&mut aids.snap.pixels, "To whole pixels")
                         .on_hover_text("Nodes, shape corners and new points land on whole pixels unless they snap to a line");
                 });
@@ -1836,6 +1952,10 @@ pub fn menu_items(ui: &mut egui::Ui, app: &mut Ui) {
         }
         if ui.button("Reset Panel Layout").clicked() {
             app.panel_request = Some(PanelRequest::Reset);
+            ui.close();
+        }
+        if ui.button("Meme…").clicked() {
+            app.meme.open = true;
             ui.close();
         }
         ui.menu_button("Workspaces", |ui| {
@@ -1980,12 +2100,19 @@ pub fn persona_bar(ui: &mut egui::Ui, app: &mut Ui) {
             } else {
                 egui::FontId::proportional(crate::theme::TEXT_BODY)
             };
-            let text = RichText::new(p.label()).font(font).color(if selected {
-                crate::theme::text_on(crate::theme::selection())
-            } else {
-                t.text_dim
+            let text = RichText::new(p.display_label())
+                .font(font)
+                .color(if selected {
+                    crate::theme::text_on(crate::theme::selection())
+                } else {
+                    t.text_dim
+                });
+            let response = ui
+                .add(segment(text, selected, 64.0))
+                .on_hover_text(p.display_description());
+            response.ctx.accesskit_node_builder(response.id, |node| {
+                node.set_description(p.display_description());
             });
-            let response = ui.add(segment(text, selected, 64.0));
             if response.clicked() {
                 app.persona = p;
                 app.tool = app.persona_tools(p).first().copied().unwrap_or_default();
@@ -2244,7 +2371,6 @@ fn pen_popover(ui: &mut egui::Ui, app: &mut Ui) {
         app.settings.pen_size,
         app.settings.pen_flow,
         app.settings.pen_tilt,
-        app.settings.pen_curve,
         app.settings.pen_smoothing,
     );
     let on = [before.0, before.1, before.2]
@@ -2276,18 +2402,17 @@ fn pen_popover(ui: &mut egui::Ui, app: &mut Ui) {
             .on_hover_text(
                 "A leaning pen turns and flattens the dab, like the side of a pencil lead",
             );
-        ui.horizontal(|ui| {
-            ui.label("Curve");
-            ui.add(
-                crate::slider::Slider::new(&mut app.settings.pen_curve, 0.3..=3.0)
-                    .logarithmic(true)
-                    .fixed_decimals(2),
-            )
-            .named("Pen pressure curve")
+        if ui
+            .button("Pressure curves...")
             .on_hover_text(
-                "Below 1: a light touch already gives a lot. Above 1: you must press harder.",
-            );
-        });
+                "Shape how hard you must press for size and for paint, with a pad to try them",
+            )
+            .clicked()
+        {
+            app.prefs_open = true;
+            app.prefs_page = crate::prefsui::PEN_PAGE;
+            ui.close();
+        }
         pen_smoothing_slider(ui, app);
         app.pen_map_hint(ui);
     });
@@ -2297,7 +2422,6 @@ fn pen_popover(ui: &mut egui::Ui, app: &mut Ui) {
         app.settings.pen_size,
         app.settings.pen_flow,
         app.settings.pen_tilt,
-        app.settings.pen_curve,
         app.settings.pen_smoothing,
     );
     if now != before {
@@ -2365,6 +2489,9 @@ fn options_bar_rows(ui: &mut egui::Ui, app: &mut Ui) {
             {
                 app.open_brush_dialog();
             }
+            // The quick mask's own option comes first: at the end of the long Brush row it
+            // was past the right edge of a 1600 pt floating bar and needed scrolling.
+            crate::selectui::quick_mask_options(ui, app);
             ui.label("Size");
             let mut size = app.brush.radius * 2.0;
             if ui
@@ -2615,6 +2742,16 @@ fn options_bar_rows(ui: &mut egui::Ui, app: &mut Ui) {
             }
             ui.separator();
             crate::textui::options_colour(ui, app);
+            if app.text_session.is_some() {
+                let open = !app.text_window_hidden;
+                if ui
+                    .selectable_label(open, "Text settings")
+                    .on_hover_text("Show or hide the Text window (font, effects, paragraph ...)")
+                    .clicked()
+                {
+                    app.text_window_hidden = open;
+                }
+            }
             // The secondary action comes last, after the settings.
             ui.separator();
             let text_layer = app.selected.filter(|&id| app.doc.text(id).is_some());
@@ -2688,8 +2825,9 @@ pub const TOOL_TILE: egui::Vec2 = egui::vec2(34.0, 28.0);
 pub const TOOL_GAP: f32 = 1.0;
 /// Width of the tool column.
 pub const TOOL_COLUMN_WIDTH: f32 = 44.0;
-/// The extra room of the short line between two families of tools.
-pub const TOOL_FAMILY_GAP: f32 = 4.0;
+/// The extra room of the short line between two families of tools (3 pt, so the Pixel column
+/// with the Slice tool still fits a 1000 pt window).
+pub const TOOL_FAMILY_GAP: f32 = 3.0;
 /// Width of the accent mark beside the chosen tool.
 pub const SELECTED_MARK: f32 = 3.0;
 
@@ -2822,6 +2960,34 @@ pub fn tool_column(ui: &mut egui::Ui, app: &mut Ui) {
                 }
             }
             crate::keysui::drag_tools(ui, app, app.persona, &tools, &rects, true);
+            // A tool picked by its key (or the command palette) that the column leaves out:
+            // shown under a line while it is the active tool, so the column always says which
+            // tool is in use.
+            if !tools.contains(&app.tool) {
+                let (r, _) = ui.allocate_exact_size(
+                    egui::vec2(TOOL_TILE.x, TOOL_FAMILY_GAP),
+                    egui::Sense::hover(),
+                );
+                let w = TOOL_TILE.x * 0.55;
+                ui.painter().hline(
+                    (r.center().x - w / 2.0)..=(r.center().x + w / 2.0),
+                    r.center().y,
+                    egui::Stroke::new(1.0, crate::theme::tokens().hairline),
+                );
+                let tool = app.tool;
+                let picture = tool.icon().image_active(20.0, crate::theme::tokens().text);
+                let b = Button::image(picture)
+                    .min_size(TOOL_TILE)
+                    .selected(true)
+                    .corner_radius(crate::theme::RADIUS_TAB);
+                let response = crate::theme::named(ui.add(b), tool.label());
+                let r = response.rect;
+                selected_mark(ui.painter(), r.with_min_x(r.left() + SELECTED_MARK + 3.0));
+                response.on_hover_text(format!(
+                    "{}\nNot in this column: Edit > Customize Toolbar adds it",
+                    tool.label()
+                ));
+            }
             ui.add_space(crate::theme::SPACE_SM);
             rects
         })
@@ -2907,9 +3073,6 @@ fn zoom_slider(ui: &mut egui::Ui, app: &mut Ui) {
 }
 
 /// What the status bar says when nothing else needs saying.
-pub const NAVIGATION_HINT: &str =
-    "Scroll to pan · Ctrl+scroll to zoom · Middle or right button drags the canvas";
-
 /// Room for the zoom figure at the right end of the status bar ("100000 %" fits).
 const ZOOM_LABEL_WIDTH: f32 = 60.0;
 
@@ -2928,12 +3091,12 @@ pub fn status_bar(ui: &mut egui::Ui, app: &mut Ui) {
     ui.visuals_mut().widgets.noninteractive.fg_stroke.color = t.text_dim;
     // The right-hand items are laid out first; the hint then takes what is left and is cut
     // off with "…" instead of overlapping them in a narrow window.
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    ui.with_layout(crate::lang::end_layout(), |ui| {
         // A fixed width for the zoom figure: when it grew from "72 %" to "3700 %" the zoom
         // slider and the magnifier left of it moved under the pointer while it was dragged.
         ui.allocate_ui_with_layout(
             egui::vec2(ZOOM_LABEL_WIDTH, ui.available_height()),
-            egui::Layout::right_to_left(egui::Align::Center),
+            crate::lang::end_layout(),
             |ui| {
                 ui.set_min_width(ZOOM_LABEL_WIDTH);
                 ui.label(format!("{} %", app.view.zoom_percent()));
@@ -2947,22 +3110,23 @@ pub fn status_bar(ui: &mut egui::Ui, app: &mut Ui) {
                     egui::Button::new(crate::viewspin::angle_label(app.view.rotation))
                         .frame_when_inactive(false),
                 )
-                .on_hover_text(format!(
-                    "The view is turned. Click to turn it back to 0°{}",
-                    app.keymap
+                .on_hover_text(nvp_i18n::tr!(
+                    "status-rotation-tip",
+                    shortcut = app
+                        .keymap
                         .get(Action::ResetRotation)
                         .map_or_else(String::new, |s| format!(" ({})", s.label()))
                 ));
-            crate::theme::named(r.clone(), "Canvas rotation, click to reset");
+            crate::theme::named(r.clone(), nvp_i18n::tr("status-rotation-name"));
             if r.clicked() {
                 app.run_action(Action::ResetRotation);
             }
         }
         status_dot(ui);
-        ui.label(format!("GPU: {}", app.gpu_label));
+        ui.label(nvp_i18n::tr!("status-gpu", name = app.gpu_label.as_str()));
         if app.has_document && app.doc.is_deep() {
             status_dot(ui);
-            ui.label("16 bit");
+            ui.label(nvp_i18n::tr("status-bits-16"));
         }
         if app.has_document && app.doc.is_float() {
             status_dot(ui);
@@ -2973,11 +3137,22 @@ pub fn status_bar(ui: &mut egui::Ui, app: &mut Ui) {
                     .max_decimals(1)
                     .prefix("EV "),
             )
-            .named("HDR exposure")
-            .on_hover_text(
-                "Exposure for looking at the picture; the picture itself is not changed",
-            );
-            ui.label("32 bit");
+            .named(nvp_i18n::tr("status-hdr-exposure"))
+            .on_hover_text(nvp_i18n::tr_attr("status-hdr-exposure", "tooltip"));
+            ui.label(nvp_i18n::tr("status-bits-32"));
+            if let Some(view) = app.scene_status() {
+                // The view transform and working space; a click opens Document > Colour Mode.
+                let r = ui
+                    .add(
+                        egui::Label::new(egui::RichText::new(view).weak())
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text("View transform and working space (Document > Colour Mode)");
+                crate::theme::named(r.clone(), "View transform");
+                if r.clicked() {
+                    app.colour_open = true;
+                }
+            }
         }
         zoom_slider(ui, app);
         if let Some(notice) = app.update.notice.clone() {
@@ -2996,44 +3171,45 @@ pub fn status_bar(ui: &mut egui::Ui, app: &mut Ui) {
         if app.api.running() {
             let n = app.api.connected();
             let r = ui
-                .add(egui::Button::new(format!("Agents {n}")).frame_when_inactive(false))
-                .named("Agents")
-                .on_hover_text(
-                    "Agents may control this program. Click to see what they did or to stop them.",
-                );
+                .add(
+                    egui::Button::new(nvp_i18n::tr!("status-agents", count = n))
+                        .frame_when_inactive(false),
+                )
+                .named(nvp_i18n::tr_attr("status-agents", "name"))
+                .on_hover_text(nvp_i18n::tr_attr("status-agents", "tooltip"));
             if r.clicked() {
                 app.prefs_open = true;
-                app.prefs_page = 5;
+                app.prefs_page = crate::prefsui::AGENTS_PAGE;
             }
             status_dot(ui);
         }
         if app.gpu_too_big {
-            ui.colored_label(t.danger, "Canvas too large (more than 200 000 px per side)");
+            ui.colored_label(t.danger, nvp_i18n::tr("status-canvas-too-large"));
         } else if app.proxy_scale < 1.0 {
             ui.colored_label(
                 t.warning,
-                format!(
-                    "Long canvas: shown at {:.0} % of its size, zoom in for every pixel",
-                    app.proxy_scale * 100.0
+                nvp_i18n::tr!(
+                    "status-long-canvas",
+                    percent = nvp_i18n::percent(f64::from(app.proxy_scale))
                 ),
             );
         } else if app.gpu_skipped_layers > 0 {
             ui.colored_label(
                 t.warning,
-                format!("{} layer(s) too large to show", app.gpu_skipped_layers),
+                nvp_i18n::tr!("status-layers-too-large", count = app.gpu_skipped_layers),
             );
         }
         if app.gpu_over_budget {
-            ui.colored_label(t.warning, "GPU memory over the limit");
+            ui.colored_label(t.warning, nvp_i18n::tr("status-gpu-over-budget"));
         }
         status_dot(ui);
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.with_layout(crate::lang::start_layout(), |ui| {
             mode_chip(
                 ui,
-                &format!("{} · {}", app.persona.label(), app.tool.label()),
+                &format!("{} · {}", app.persona.display_label(), app.tool.label()),
             );
             if app.viewed_mask().is_some() {
-                ui.colored_label(t.warning, "MASK VIEW");
+                ui.colored_label(t.warning, nvp_i18n::tr("status-mask-view"));
             }
             status_dot(ui);
             let now = ui.input(|i| i.time);
@@ -3047,7 +3223,10 @@ pub fn status_bar(ui: &mut egui::Ui, app: &mut Ui) {
             let (text, colour) = match (app.message.as_deref(), hint) {
                 (Some(m), _) => (m.to_string(), t.text),
                 (None, Some(h)) => (h, t.text_dim),
-                (None, None) => (NAVIGATION_HINT.to_string(), t.text_faint),
+                (None, None) => (
+                    nvp_i18n::tr("status-navigation-hint").to_string(),
+                    t.text_faint,
+                ),
             };
             ui.add(egui::Label::new(egui::RichText::new(text).color(colour)).truncate());
         });
@@ -3226,6 +3405,56 @@ mod access_tests {
         (missing, named)
     }
 
+    /// The persona row has three buttons (Export is a window and a panel, not a persona), and
+    /// each tells a screen reader in one sentence what it is for.
+    #[test]
+    fn the_persona_buttons_describe_what_each_persona_is_for() {
+        let mut app = Ui::demo();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut found = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(raw.clone(), |ui| persona_bar(ui, &mut app));
+            out.textures_delta.clear();
+            let Some(update) = out.platform_output.accesskit_update else {
+                continue;
+            };
+            let mut buttons: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::Button)
+                .map(|(_, n)| {
+                    (
+                        n.bounds().map_or(0.0, |b| b.x0),
+                        n.label().unwrap_or_default().to_string(),
+                        n.description().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect();
+            // Left to right, as they stand in the row.
+            buttons.sort_by(|a, b| a.0.total_cmp(&b.0));
+            found = buttons.into_iter().map(|(_, l, d)| (l, d)).collect();
+        }
+        let labels: Vec<&str> = found.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Vector", "Pixel", "Layout", "Effects"],
+            "{found:?}"
+        );
+        for (label, description) in &found {
+            let p = Persona::from_label(label).expect("a persona");
+            assert_eq!(description, p.description());
+            assert!(!description.is_empty());
+        }
+    }
+
     /// A screen reader needs a name for every button. Picture-only buttons get theirs from
     /// `theme::named`; this runs the tool column and the layers panel and looks for unnamed ones.
     #[test]
@@ -3288,7 +3517,8 @@ mod access_tests {
             let (missing, named) = unnamed(&mut app, |ui, _| {
                 crate::panels::filter_sliders(ui, &mut f);
             });
-            if !missing.is_empty() || named == 0 {
+            // Luma to alpha has no settings at all.
+            if !missing.is_empty() || (named == 0 && kind != "luma_to_alpha") {
                 report.push(format!("{kind}: {named} named, unnamed {missing:?}"));
             }
             if kind == "lens_flare" {
@@ -3361,10 +3591,42 @@ mod access_tests {
                 crate::prefsui::window,
             ),
             (
+                "Render Queue",
+                |a| a.render_queue.open = true,
+                crate::renderqueue::window,
+            ),
+            (
+                "Render Queue (more settings, a waiting job)",
+                |a| {
+                    a.render_queue.open = true;
+                    a.render_queue.draft.more = true;
+                    a.render_queue.running = false;
+                    let out = std::env::temp_dir().join("rq-names.gif");
+                    let range = crate::animui::ExportRange::work_area(&a.doc);
+                    let spec =
+                        crate::renderqueue::JobSpec::new(nvp_video::VideoFormat::Gif, out, range);
+                    a.render_queue_add(spec).unwrap();
+                },
+                crate::renderqueue::window,
+            ),
+            (
                 "Preferences (Interface: look and colours)",
                 |a| {
                     a.prefs_open = true;
                     a.prefs_page = 1;
+                },
+                crate::prefsui::window,
+            ),
+            (
+                "Preferences (Pen and tablet: curves, pad, touch)",
+                |a| {
+                    a.prefs_open = true;
+                    a.prefs_page = crate::prefsui::PEN_PAGE;
+                    a.settings.pad.buttons[0] = Some(crate::keymap::Action::Undo);
+                    a.take_pad_event(crate::tablet::PadEvent::Button {
+                        button: 2,
+                        pressed: true,
+                    });
                 },
                 crate::prefsui::window,
             ),
@@ -3392,6 +3654,63 @@ mod access_tests {
                 "Arrange Along Path",
                 |a| a.open_arrange_dialog(),
                 crate::arrangeui::window,
+            ),
+            (
+                "Merge Pictures (HDR)",
+                |a| a.open_merge_dialog(crate::mergepics::Method::Hdr),
+                crate::mergepics::window,
+            ),
+            (
+                "Merge Pictures (focus stack)",
+                |a| a.open_merge_dialog(crate::mergepics::Method::Focus),
+                crate::mergepics::window,
+            ),
+            (
+                "Merge Pictures (image stack)",
+                |a| a.open_merge_dialog(crate::mergepics::Method::Stack),
+                crate::mergepics::window,
+            ),
+            (
+                "Merge Pictures (panorama)",
+                |a| a.open_merge_dialog(crate::mergepics::Method::Panorama),
+                crate::mergepics::window,
+            ),
+            (
+                "Meme",
+                |a| {
+                    let _ = a.meme_new("top-and-bottom");
+                },
+                crate::memeui::window,
+            ),
+            (
+                "Meme (More open, animated)",
+                |a| {
+                    let _ = a.meme_new("top-and-bottom");
+                    a.finish_text(true);
+                    a.meme.more_open = true;
+                    let _ = a.meme_animate(
+                        crate::animui::memeanim::CaptionAnim::PopIn,
+                        2.0,
+                        true,
+                        &[],
+                        &[],
+                    );
+                },
+                crate::memeui::window,
+            ),
+            (
+                "Meme (an animated picture waiting)",
+                |a| {
+                    let mut doc = nvp_core::Document::new(120, 90, 72.0);
+                    for n in 1..=3 {
+                        let name = nvp_io::animation::frame_name(n, 40);
+                        let _ = doc.add_layer(None, name, nvp_core::LayerKind::Pixel);
+                    }
+                    a.create_document(doc);
+                    a.meme.open = true;
+                    a.meme.more_open = true;
+                },
+                crate::memeui::window,
             ),
             (
                 "Arrange Along Path (fill, fixed spacing)",
@@ -3554,9 +3873,23 @@ mod access_tests {
                 crate::pluginsui::windows,
             ),
             (
+                "Scripts",
+                |a| a.scripts.open = true,
+                crate::scriptui::window,
+            ),
+            (
                 "Layer effects",
                 |a| a.fx_open = true,
                 crate::effectsui::window,
+            ),
+            (
+                "Expression editor",
+                |a| {
+                    if let Some(id) = a.selected {
+                        a.expr_open(id, nvp_core::anim::Prop::Opacity);
+                    }
+                },
+                crate::animui::exprui::window,
             ),
             (
                 "Blend options",
@@ -3565,6 +3898,13 @@ mod access_tests {
             ),
             ("Fill layer", |a| a.fill_open = true, crate::fillui::window),
             ("AI image", |a| a.ai.open = true, crate::aiui::window),
+            (
+                "AI progress",
+                |a| {
+                    a.ai.show_progress_for_test();
+                },
+                crate::aiui::progress_window,
+            ),
             (
                 "Resources",
                 |a| a.resources.open = true,
@@ -3625,6 +3965,18 @@ mod access_tests {
                 crate::updateui::reminder_window,
             ),
             (
+                "Placing files",
+                |a| {
+                    a.place_async = true;
+                    let missing = std::env::temp_dir().join("nvp-placing-card-missing.png");
+                    a.place_files(vec![missing], false, false);
+                    if let Some(job) = a.placing.as_mut() {
+                        job.show_now();
+                    }
+                },
+                crate::placement::progress_window,
+            ),
+            (
                 "Help topics",
                 |a| a.open_help("brushes"),
                 crate::helpui::window,
@@ -3659,9 +4011,55 @@ mod access_tests {
                 crate::rulers::guide_dialog,
             ),
             (
+                "Data merge (empty)",
+                |a| a.merge.open = true,
+                crate::datamergewin::window,
+            ),
+            (
+                "Data merge (loaded)",
+                |a| {
+                    a.merge.open = true;
+                    a.merge.source = Some(std::sync::Arc::new(
+                        nvp_core::DataSource::from_rows(
+                            "people.csv",
+                            vec![
+                                vec!["Name".into(), "Photo".into()],
+                                vec!["Ann".into(), "ann.png".into()],
+                            ],
+                        )
+                        .expect("table"),
+                    ));
+                },
+                crate::datamergewin::window,
+            ),
+            (
+                "Preflight",
+                |a| a.flight.preflight_open = true,
+                crate::flightui::windows,
+            ),
+            (
+                "Package",
+                |a| a.flight.package_open = true,
+                crate::flightui::windows,
+            ),
+            (
                 "Crop to ratio",
                 |a| a.ratio_dialog = Some(crate::extraops::RatioDraft::default()),
                 crate::extraops::ratio_window,
+            ),
+            (
+                "Import PDF",
+                |a| {
+                    a.pdf_ask = Some(crate::pdfimportui::PdfAsk {
+                        path: "/tmp/x.pdf".into(),
+                        count: 12,
+                        all: false,
+                        page: 3,
+                        dpi: 96.0,
+                        place: false,
+                    })
+                },
+                crate::pdfimportui::ask_window,
             ),
             (
                 "Document info",
@@ -4489,13 +4887,15 @@ mod bar_tests {
         assert_eq!(take_tool_hint(&ctx), None, "a hint is taken once");
     }
 
-    /// The Pixel persona has the most tools; they fit the tool column of a window about
-    /// 1000 pt high (1030 pt: the bars above and below the column and its margins taken off),
-    /// and the column is over 100 pt shorter than with 32 pt tiles and the usual 4 pt spacing.
+    /// The Pixel persona has the most tools; all of them (the standard column and every tool
+    /// left out of it, as a column made in Customize Toolbar) fit the tool column of a window
+    /// about 1000 pt high (1030 pt: the bars above and below the column and its margins taken
+    /// off), and the column is over 100 pt shorter than with 32 pt tiles and the usual 4 pt
+    /// spacing.
     #[test]
     fn the_pixel_tools_fit_a_window_about_a_thousand_points_high() {
-        let app = Ui::demo();
-        let tools = app.persona_tools(crate::persona::Persona::Pixel).len() as f32;
+        let pixel = crate::persona::Persona::Pixel;
+        let tools = (pixel.tools().len() + pixel.more_tools().len()) as f32;
         let column = tools * TOOL_TILE.y + (tools - 1.0) * TOOL_GAP;
         let before = tools * 32.0 + (tools - 1.0) * 4.0;
         let room = 1030.0

@@ -123,6 +123,15 @@ pub fn pending(dir: &Path, my_pid: u32) -> Vec<RecoveryItem> {
     out
 }
 
+/// What one pass of [`Ui::write_recovery_copies`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CopyCount {
+    /// Documents with unsaved changes.
+    pub dirty: usize,
+    /// Of those, the ones whose copy could not be written.
+    pub failed: usize,
+}
+
 /// The state kept by the autosave.
 #[derive(Default)]
 pub struct Autosave {
@@ -167,11 +176,13 @@ impl Ui {
             return;
         }
         self.autosave.last = Some(Instant::now());
-        self.write_recovery_copies(&dir);
+        let _ = self.write_recovery_copies(&dir);
     }
 
-    /// One pass of the autosave (also used by tests).
-    pub(crate) fn write_recovery_copies(&mut self, dir: &Path) {
+    /// One pass of the autosave (also used by tests and after a lost graphics device). Returns
+    /// how many documents had unsaved changes and how many of those could not be written.
+    pub(crate) fn write_recovery_copies(&mut self, dir: &Path) -> CopyCount {
+        let mut count = CopyCount::default();
         let _ = std::fs::create_dir_all(dir);
         let pid = std::process::id();
         let mut live: Vec<u32> = Vec::new();
@@ -215,7 +226,8 @@ impl Ui {
                 self.autosave.written.remove(&id);
                 continue;
             }
-            if self.autosave.written.get(&id) == Some(&revision) {
+            count.dirty += 1;
+            if self.autosave.written.get(&id) == Some(&revision) && file.is_file() {
                 continue;
             }
             let doc = if active {
@@ -223,8 +235,13 @@ impl Ui {
             } else {
                 self.docs[i].saved.as_ref().map(|t| &t.doc)
             };
-            let Some(doc) = doc else { continue };
-            if nvp_io::nvp::save(&file, doc).is_ok() {
+            let Some(doc) = doc else {
+                count.failed += 1;
+                continue;
+            };
+            if nvp_io::nvp::save(&file, doc).is_err() {
+                count.failed += 1;
+            } else {
                 let note = format!(
                     "{}\n{}\n",
                     original
@@ -254,6 +271,7 @@ impl Ui {
                 }
             }
         }
+        count
     }
 
     /// Removes the recovery copy of the open document (it is being closed).

@@ -15,6 +15,53 @@ const PATH: Param = Param::req(
     Ty::Str,
     "Absolute path of the file, inside an allowed folder (see file_folders).",
 );
+const PDF_PAGE: Param = Param::opt(
+    "page",
+    Ty::Int {
+        min: 1,
+        max: 100_000,
+    },
+    "PDF only: the page to take, from 1 (default: all pages).",
+);
+const PDF_DPI: Param = Param::opt(
+    "dpi",
+    Ty::Num {
+        min: 18.0,
+        max: 1200.0,
+    },
+    "PDF only: pixels per inch of the canvas (default 96).",
+);
+const INPUT_SPACE: Param = Param::opt(
+    "input_space",
+    Ty::Enum(&["srgb_linear", "acescg", "rec2020_linear"]),
+    "Floating-point files (EXR, HDR, 32-bit TIFF): the linear space their values are in. \
+     Opened: it becomes the document's working space; placed: the values are converted into \
+     the document's working space. Default: the preference (sRGB linear unless changed).",
+);
+const OUTPUT_TRANSFORM: Param = Param::opt(
+    "output_transform",
+    Ty::Enum(&["view", "none", "standard", "filmic", "rec709", "pq"]),
+    "32-bit documents, display-referred pictures (all but EXR, HDR and float TIFF): `view` \
+     (default) writes the picture through the document's view transform as the screen shows \
+     it (pq writes the HDR10 signal: use a 16-bit PNG); `none` writes the linear values \
+     clipped by the sRGB curve as before; a transform name uses that transform with the \
+     document's working space, exposure and gamma. Float files always hold the working values.",
+);
+const PDF_IMPOSE: Param = Param::opt(
+    "pdf_impose",
+    Ty::Enum(&["none", "spreads", "two_up", "booklet"]),
+    "PDF: lay the pages out on printer sheets: spreads (reading pairs, the first page alone on \
+     the right), two_up (pages in order, two to a sheet side) or booklet (saddle stitch: the \
+     page count is rounded up to a multiple of four with blanks, sheets nested). Default none.",
+);
+const PDF_IMPOSE_GAP: Param = Param::opt(
+    "pdf_impose_gap",
+    Ty::Num {
+        min: 0.0,
+        max: 200.0,
+    },
+    "PDF imposition: space between the two pages of a sheet side, in points (default 0).",
+);
 const OVERWRITE: Param = Param::opt(
     "overwrite",
     Ty::Bool,
@@ -66,12 +113,25 @@ pub static SPECS: &[Spec] = &[
     Spec {
         name: "file_open",
         group: Group::Files,
-        summary: "Open a document (.nvp, .psd, .ora, .kra, .svg) or a picture in a new tab.",
+        summary: "Open a document (.nvp, .psd, .ora, .kra, .xcf, .svg, .pdf, .ai, .eps, .ps, .dxf) or a picture in a new tab.",
         help: "The opened document becomes the active one. Pictures with 16 or 32 bits keep \
                their depth. OpenRaster (.ora) files open with their layers, groups, opacity, \
-               visibility and blend modes; KRA (.kra) files open as one flat picture (the \
-               layers are not read). Import notes, if any, are returned.",
-        params: &[PATH],
+               visibility and blend modes; KRA (.kra) and XCF (.xcf) files open with their layers, groups, \
+               opacity, visibility, blend modes and layer masks (8 and 16 bits; what cannot \
+               be read is listed in `notes`). An animated GIF, PNG (APNG) or WebP opens with one layer \
+               per frame, bottom = first frame, each named with its delay (\"Frame 2 (80 ms)\"). \
+               JPEG XL (.jxl) opens with 8 or 16 bits; AVIF cannot be opened (only written). \
+               A PDF (or an .ai file saved with PDF compatibility) opens with one artboard per \
+               page: paths become editable shapes, text becomes text layers where the font is \
+               installed (letter outlines otherwise), pictures become pixel layers; `page` picks \
+               one page (default: all pages, up to 300) and `dpi` the resolution (default 96). \
+               Encrypted PDFs are refused. An EPS or PostScript file (also an .ai file saved \
+               without PDF compatibility) is read by a restricted interpreter into editable \
+               shapes and text lines on one page (no file or system operators run; pictures \
+               are skipped); an ASCII DXF drawing opens with its layers as groups, blocks \
+               expanded, curves as Beziers and text as text layers, sized by its units. \
+               Import notes, if any, are returned.",
+        params: &[PATH, PDF_PAGE, PDF_DPI, INPUT_SPACE],
         needs_doc: false,
         changes_doc: false,
         destructive: false,
@@ -81,9 +141,11 @@ pub static SPECS: &[Spec] = &[
         name: "file_place",
         group: Group::Files,
         summary: "Add a picture file to the open document as a new layer.",
-        help: "Works with PNG, JPEG, WebP, TIFF and SVG (as pixels). Goes into the selected \
-               picture frame if one is selected.",
-        params: &[PATH],
+        help: "Works with PNG, JPEG, WebP, TIFF, GIF, JPEG XL, SVG, PDF, EPS and DXF (as editable \
+               shapes in one group, scaled down to fit; `page` and `dpi` as for file_open); of an \
+               animation only the first frame is placed. Goes into the selected picture frame \
+               if one is selected.",
+        params: &[PATH, PDF_PAGE, PDF_DPI, INPUT_SPACE],
         needs_doc: true,
         changes_doc: true,
         destructive: false,
@@ -107,14 +169,18 @@ pub static SPECS: &[Spec] = &[
     Spec {
         name: "file_export",
         group: Group::Files,
-        summary: "Export the picture as PNG, JPEG, WebP, TIFF, SVG, PDF, PSD or OpenRaster.",
+        summary: "Export the picture as PNG, JPEG, WebP, TIFF, GIF, AVIF, JPEG XL, SVG, PDF, PSD or OpenRaster, or the layers as an animated GIF/APNG.",
         help: "The format follows the extension. The result is the whole canvas as it looks \
                (layers, styles and masks included). SVG keeps shapes as shapes (.svgz = the same, gzip-compressed); PDF has one \
                page per artboard; PSD keeps layers, groups, masks and clipping, and \
                the result lists in `notes` what had to be drawn into pictures; OpenRaster (.ora) keeps \
                layers, groups, opacity, visibility and blend modes (masks are applied, adjustment \
                layers left out, as `notes` says). .hdr and .exr \
-               are 32-bit floating point. Pictures (PNG, JPEG, WebP, TIFF, HDR, EXR) are \
+               are 32-bit floating point. .gif has 256 colours; .avif is lossy (quality = \
+               the JPEG quality); .jxl is lossless, 8 or 16 bits. With animation: true a .gif \
+               or .png (APNG) gets one frame per visible top-level layer, bottom first; a layer \
+               whose name holds \"(80 ms)\" keeps that delay, the others get frame_delay. \
+               Pictures (PNG, JPEG, WebP, TIFF, HDR, EXR, GIF, AVIF, JXL) are \
                composited and written in the background: the answer comes when the file is \
                written, and the program keeps drawing meanwhile.",
         params: &[
@@ -161,9 +227,12 @@ pub static SPECS: &[Spec] = &[
                 Ty::Bool,
                 "PDF: a bookmark per page (default true).",
             ),
+            OUTPUT_TRANSFORM,
             PDF_COLOUR,
             PDF_STANDARD,
             PDF_PROFILE,
+            PDF_IMPOSE,
+            PDF_IMPOSE_GAP,
             Param::opt(
                 "svg_embed_pictures",
                 Ty::Bool,
@@ -178,6 +247,13 @@ pub static SPECS: &[Spec] = &[
                 "svg_include_hidden",
                 Ty::Bool,
                 "SVG: also write hidden layers (marked display=none). Default false.",
+            ),
+            Param::opt(
+                "svg_animate",
+                Ty::Bool,
+                "SVG: animate with CSS keyframes (position, rotation, scale, skew, anchor, \
+                 opacity and visibility of the timeline; other animated properties are written \
+                 as they are at the start). Default false.",
             ),
             Param::opt(
                 "indexed",
@@ -203,6 +279,24 @@ pub static SPECS: &[Spec] = &[
                 "dither_matrix",
                 Ty::Int { min: 2, max: 8 },
                 "With dither bayer: matrix size 2, 4 or 8 (default 4).",
+            ),
+            Param::opt(
+                "animation",
+                Ty::Bool,
+                "GIF and PNG: write the visible top-level layers as the frames of an animation (PNG as APNG). Default false.",
+            ),
+            Param::opt(
+                "frame_delay",
+                Ty::Int {
+                    min: 10,
+                    max: 60_000,
+                },
+                "With animation: milliseconds per frame for layers whose name has no \"(N ms)\". Default 100.",
+            ),
+            Param::opt(
+                "loops",
+                Ty::Int { min: 0, max: 1000 },
+                "With animation: how often it plays; 0 = forever (default).",
             ),
             OVERWRITE,
         ],
@@ -348,11 +442,14 @@ fn file_list(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
                 .map(|e| e.to_string_lossy().to_ascii_lowercase())
                 .as_deref()
             {
-                Some("nvp" | "psd" | "ora" | "kra") => "document",
+                Some(
+                    "nvp" | "psd" | "ora" | "kra" | "xcf" | "pdf" | "ai" | "eps" | "epsf" | "ps"
+                    | "dxf",
+                ) => "document",
                 Some(e) if nvp_raw::is_raw_extension(e) => "raw",
                 Some(
                     "png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff" | "svg" | "svgz" | "hdr"
-                    | "exr",
+                    | "exr" | "gif" | "jxl" | "avif",
                 ) => "picture",
                 _ => "other",
             }
@@ -371,10 +468,30 @@ fn file_list(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
     ))
 }
 
+/// The PDF options of a file_open or file_place call.
+fn pdf_options(a: &Args) -> nvp_io::pdf_import::PdfOptions {
+    nvp_io::pdf_import::PdfOptions {
+        pages: match a.int("page") {
+            Some(n) if n >= 1 => nvp_io::pdf_import::PageChoice::One(n as usize - 1),
+            _ => nvp_io::pdf_import::PageChoice::All,
+        },
+        dpi: a
+            .num("dpi")
+            .map_or(nvp_io::pdf_import::DEFAULT_DPI, |d| d as f32),
+    }
+}
+
 fn file_open(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
     let path = check_path(ui, a.text("path").unwrap_or(""), true)?;
     ui.import_notes.clear();
-    let msg = ui.open_any(&path).map_err(ApiError::new)?;
+    ui.pdf_next = pdf_options(a);
+    ui.float_input_once = a
+        .text("input_space")
+        .and_then(nvp_core::WorkingSpace::from_code);
+    let r = ui.open_any(&path);
+    ui.float_input_once = None;
+    ui.pdf_next = nvp_io::pdf_import::PdfOptions::default();
+    let msg = r.map_err(ApiError::new)?;
     Ok(Out::json(json!({
         "ok": true,
         "message": msg,
@@ -387,7 +504,14 @@ fn file_place(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
     let path = check_path(ui, a.text("path").unwrap_or(""), true)?;
     ui.message = None;
     let mut result = Err(String::new());
-    ui.api_run(|ui| result = ui.place_file(&path))?;
+    ui.pdf_next = pdf_options(a);
+    ui.float_input_once = a
+        .text("input_space")
+        .and_then(nvp_core::WorkingSpace::from_code);
+    let run = ui.api_run(|ui| result = ui.place_file(&path));
+    ui.float_input_once = None;
+    ui.pdf_next = nvp_io::pdf_import::PdfOptions::default();
+    run?;
     let msg = result.map_err(ApiError::new)?;
     Ok(Out::json(
         json!({"ok": true, "message": msg, "layer": ui.selected.map(|i| i.0.to_string())}),
@@ -427,7 +551,11 @@ fn file_save(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
 }
 
 /// The colour, standard and profile settings of a PDF export.
-fn pdf_colour_args(ui: &Ui, a: &Args, o: &mut nvp_pdf::PdfOptions) -> Result<(), ApiError> {
+pub(super) fn pdf_colour_args(
+    ui: &Ui,
+    a: &Args,
+    o: &mut nvp_pdf::PdfOptions,
+) -> Result<(), ApiError> {
     use nvp_pdf::{PdfColour, PdfStandard};
     if let Some(c) = a.text("pdf_colour") {
         o.colour = match c {
@@ -443,6 +571,16 @@ fn pdf_colour_args(ui: &Ui, a: &Args, o: &mut nvp_pdf::PdfOptions) -> Result<(),
             "a2b" => PdfStandard::A2b,
             _ => PdfStandard::None,
         };
+    }
+    if let Some(k) = a.text("pdf_impose") {
+        o.impose = nvp_core::ImposeKind::from_id(k).map(|kind| {
+            nvp_core::Imposition {
+                kind,
+                gap: a.num("pdf_impose_gap").unwrap_or(0.0) as f32,
+                ..nvp_core::Imposition::default()
+            }
+            .sanitized()
+        });
     }
     if let Some(p) = a.text("pdf_profile") {
         let path = check_path(ui, p, true)?;
@@ -504,6 +642,25 @@ fn file_export(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     ui.finish_pending_edits();
+    if a.flag("animation").unwrap_or(false) {
+        if !matches!(ext.as_str(), "gif" | "png" | "apng") {
+            return Err(ApiError::new(
+                "an animation is written as a .gif or .png (APNG) file",
+            ));
+        }
+        let anim = nvp_io::animation::AnimExport {
+            delay_ms: a
+                .int("frame_delay")
+                .map_or(nvp_io::animation::DEFAULT_DELAY_MS, |d| {
+                    d.clamp(10, 60_000) as u32
+                }),
+            loops: a.int("loops").map_or(0, |l| l.clamp(0, 1000) as u16),
+        };
+        let msg = ui.export_animation(&path, &anim).map_err(ApiError::new)?;
+        return Ok(Out::json(
+            json!({"ok": true, "message": msg, "notes": Vec::<String>::new()}),
+        ));
+    }
     let mut notes: Vec<String> = Vec::new();
     let msg = match ext.as_str() {
         "psd" => {
@@ -528,6 +685,7 @@ fn file_export(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {
                 include_hidden: a
                     .flag("svg_include_hidden")
                     .unwrap_or(defaults.include_hidden),
+                animate: a.flag("svg_animate").unwrap_or(false),
             };
             let (doc, fonts) = (&ui.doc, ui.fonts.get());
             let notes = crate::guardio::write_part("export.svg", &path, |tmp| {
@@ -628,6 +786,7 @@ fn picture_options(ui: &Ui, a: &Args) -> Result<nvp_io::ExportOptions, ApiError>
         }
         _ => nvp_io::Output::Rgb,
     };
+    options.display = output_transform(ui, a.text("output_transform"));
     if a.flag("indexed").unwrap_or(false) {
         let kind = a
             .text("dither")
@@ -650,6 +809,20 @@ fn picture_options(ui: &Ui, a: &Args) -> Result<nvp_io::ExportOptions, ApiError>
         });
     }
     Ok(options)
+}
+
+/// The output transform of a display-referred picture of a 32-bit document (`output_transform`).
+pub(crate) fn output_transform(ui: &Ui, word: Option<&str>) -> Option<nvp_core::SceneView> {
+    let scene = ui.doc.scene()?;
+    match word {
+        None | Some("view") => ui.doc.scene_view(),
+        Some("none") => None,
+        Some(w) => {
+            let mut s = scene;
+            s.view.transform = nvp_core::ViewTransform::from_code(w)?;
+            Some(s.view())
+        }
+    }
 }
 
 fn file_close(ui: &mut Ui, a: &Args) -> Result<Out, ApiError> {

@@ -9,6 +9,21 @@ use nvp_core::{
 use crate::app::Ui;
 
 impl Ui {
+    /// Does the story of text layer `id` not fit its frames? For linked frames the whole chain
+    /// counts: the text only overflows when it runs out of room in the LAST frame.
+    pub fn story_overflows(&self, id: LayerId) -> bool {
+        let Some(lib) = self.fonts.get() else {
+            return false;
+        };
+        let Some((_, data)) = self.doc.text_part(id) else {
+            return false;
+        };
+        let (frames, which) = self.doc.chain_frames(id);
+        let refs: Vec<&nvp_core::FrameData> = frames.iter().collect();
+        nvp_text::render_chain(lib, &self.doc.rendered_text(id, &data), &refs, which)
+            .is_ok_and(|r| r.overflow)
+    }
+
     /// The pictures of every frame of the chains that `roots` belong to, as they are in the
     /// document now: (layer, its text, picture, the layer's transform).
     fn render_chains(

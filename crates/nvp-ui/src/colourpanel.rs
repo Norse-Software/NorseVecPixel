@@ -35,6 +35,7 @@ pub fn document_colours(ui: &mut egui::Ui, app: &mut Ui) -> Option<[u8; 3]> {
     let mut group_delete = None;
     let mut group_move: Option<(u32, i32)> = None;
     let mut open_recolour = false;
+    let mut to_palette: Option<u32> = None;
     egui::CollapsingHeader::new("Document colours")
         .default_open(false)
         .show(ui, |ui| {
@@ -204,6 +205,15 @@ pub fn document_colours(ui: &mut egui::Ui, app: &mut Ui) -> Option<[u8; 3]> {
                         }
                         group_edit = Some((grp.id, cols));
                     }
+                    if ui
+                        .add_enabled(!grp.colours.is_empty(), egui::Button::new("Save as palette").small())
+                        .on_hover_text(
+                            "Keep these colours as one of your own palettes, shown in every document",
+                        )
+                        .clicked()
+                    {
+                        to_palette = Some(grp.id);
+                    }
                 });
             }
             ui.horizontal(|ui| {
@@ -239,6 +249,11 @@ pub fn document_colours(ui: &mut egui::Ui, app: &mut Ui) -> Option<[u8; 3]> {
     }
     if open_recolour {
         app.recolour.open = true;
+    }
+    if let Some(id) = to_palette
+        && let Err(e) = app.palette_from_colour_group(id)
+    {
+        app.message = Some(e);
     }
     if let Some(id) = global_apply {
         let (fill, stroke) = match app.color_target {

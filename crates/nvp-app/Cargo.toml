@@ -20,6 +20,10 @@ nvp-mcp.workspace = true
 nvp-guard.workspace = true
 eframe = { version = "0.36.2", default-features = false }
 
+[features]
+# Sound playback of the timeline (links the system sound library).
+audio-playback = ["nvp-ui/audio-playback"]
+
 [dev-dependencies]
 serde_json = "1"
 nvp-io.workspace = true

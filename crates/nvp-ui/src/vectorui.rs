@@ -10,9 +10,9 @@
 use crate::theme::FieldExt as _;
 use egui::{Color32, Pos2, Stroke};
 use nvp_core::{
-    AddVectorLayer, FillRule, GradientStop, LayerId, LineCap, LineJoin, Node, Paint, PathBrush,
-    RemoveLayer, SetVector, Spread, StampShape, StrokeStyle, SubPath, TiledImage, Transform,
-    VectorData,
+    AddVectorLayer, FillRule, GradientStop, LayerId, LayerKind, LineCap, LineJoin, Node, Paint,
+    PathBrush, RemoveLayer, SetVector, Spread, StampShape, StrokeStyle, SubPath, TiledImage,
+    Transform, VectorData,
 };
 use nvp_vector as sv;
 
@@ -22,6 +22,69 @@ use crate::theme::Named;
 
 /// How far beyond the canvas a shape is drawn (shapes bigger than the canvas stay cheap).
 pub(crate) const CLIP_MARGIN: i32 = 256;
+/// A copy of `doc` drawn `k` times larger: the canvas grows by `k` and every shape bakes the
+/// enlargement (and its groups' transforms) into its paths, so it is drawn again sharp. Only for
+/// documents of shapes and plain groups (no masks, layer effects, symbols, text or pictures);
+/// `None` for anything else.
+pub(crate) fn scale_vector_document(
+    doc: &nvp_core::Document,
+    k: f32,
+) -> Option<nvp_core::Document> {
+    use nvp_core::Command as _;
+    if !k.is_finite() || k <= 0.0 || !doc.symbols().is_empty() {
+        return None;
+    }
+    let ids = doc.walk();
+    let fits = ids.iter().all(|&id| {
+        let Some(l) = doc.layer(id) else {
+            return false;
+        };
+        let plain = doc.mask(id).is_none() && doc.effects(id).is_none();
+        plain
+            && match l.kind {
+                LayerKind::Group => true,
+                LayerKind::Pixel => doc.vector(id).is_some(),
+                _ => false,
+            }
+    });
+    if !fits || !ids.iter().any(|&id| doc.vector(id).is_some()) {
+        return None;
+    }
+    let (w, h) = doc.canvas_size();
+    let size = (
+        ((w as f32 * k).ceil() as u32).max(w),
+        ((h as f32 * k).ceil() as u32).max(h),
+    );
+    let enlarge = Transform::scale_about(k, k, (0.0, 0.0));
+    let m = CLIP_MARGIN;
+    let clip = Some((-m, -m, size.0 as i32 + m, size.1 as i32 + m));
+    // Worked out before any transform changes: each shape on the enlarged canvas.
+    let mut drawn = Vec::new();
+    for &id in &ids {
+        if let Some(v) = doc.vector(id) {
+            let to_canvas = Transform::translate(-(v.origin.0 as f32), -(v.origin.1 as f32))
+                .then(doc.effective_transform(id))
+                .then(enlarge);
+            let (data, img) = Ui::render_shape(&v.transformed(to_canvas), clip).ok()?;
+            drawn.push((id, data, img));
+        }
+    }
+    let mut out = doc.clone();
+    nvp_core::GrowCanvas::new(size).apply(&mut out).ok()?;
+    for &id in &ids {
+        if let Some(l) = out.layer_mut(id) {
+            l.transform = Transform::IDENTITY;
+        }
+    }
+    for (id, data, img) in drawn {
+        let t = Transform::translate(data.origin.0 as f32, data.origin.1 as f32);
+        out.replace_pixels(id, img).ok()?;
+        out.replace_vector(id, Some(data)).ok()?;
+        out.layer_mut(id)?.transform = t;
+    }
+    Some(out)
+}
+
 /// Screen distance within which a click grabs a node or handle, in points.
 const GRAB: f32 = 8.0;
 
@@ -120,6 +183,7 @@ impl VectorStyle {
             global_fill: None,
             global_stroke: None,
             overprint: false,
+            repeater: None,
         }
     }
 
@@ -410,33 +474,154 @@ impl Ui {
             .layer(id)
             .and_then(|l| l.parent)
             .is_none_or(|p| self.doc.effective_transform(p).is_identity());
-        if let (Some(v), true) = (self.doc.vector(id).cloned(), plain_parents) {
-            // Shape point -> picture pixel -> canvas.
-            let to_canvas =
-                Transform::translate(-(v.origin.0 as f32), -(v.origin.1 as f32)).then(now);
-            let moved = v.transformed(to_canvas);
-            let (cw, ch) = self.bake_canvas.unwrap_or_else(|| self.doc.canvas_size());
-            let m = CLIP_MARGIN;
-            let clip = Some((-m, -m, cw as i32 + m, ch as i32 + m));
-            match Self::render_shape(&moved, clip) {
-                Ok((data, img)) => {
-                    let t = Transform::translate(data.origin.0 as f32, data.origin.1 as f32);
-                    Some(Box::new(SetVector::edit(
-                        id,
-                        "Transform shape",
-                        data,
-                        img,
-                        t,
-                    )))
-                }
-                Err(e) => {
-                    self.message = Some(format!("Cannot transform the shape: {e}"));
-                    None
-                }
-            }
+        // Animated layers keep their motion in transform channels: never baked into paths or
+        // handed down to children (a baked move could not be keyed).
+        if self.anim_keeps_transform(id) {
+            return Some(Box::new(nvp_core::SetTransform::new(id, now)));
+        }
+        if self.doc.vector(id).is_some() && plain_parents {
+            self.bake_shape_command(id, now)
+        } else if plain_parents && self.group_pushes_down(id) {
+            let mut commands = Vec::new();
+            self.push_group_transform(id, now, &mut commands);
+            Some(Box::new(nvp_core::Batch::new("Transform group", commands)))
+        } else if plain_parents && let Some(cmd) = self.sharper_smart_command(id, now) {
+            Some(cmd)
         } else {
             Some(Box::new(nvp_core::SetTransform::new(id, now)))
         }
+    }
+
+    /// The command that bakes `now` (the layer's new transform, which maps straight to the
+    /// canvas because no parent is transformed afterwards) into the paths of shape `id`.
+    fn bake_shape_command(
+        &mut self,
+        id: LayerId,
+        now: Transform,
+    ) -> Option<Box<dyn nvp_core::Command>> {
+        let v = self.doc.vector(id).cloned()?;
+        // Shape point -> picture pixel -> canvas.
+        let to_canvas = Transform::translate(-(v.origin.0 as f32), -(v.origin.1 as f32)).then(now);
+        let moved = v.transformed(to_canvas);
+        let (cw, ch) = self.bake_canvas.unwrap_or_else(|| self.doc.canvas_size());
+        let m = CLIP_MARGIN;
+        let clip = Some((-m, -m, cw as i32 + m, ch as i32 + m));
+        match Self::render_shape(&moved, clip) {
+            Ok((data, img)) => {
+                let t = Transform::translate(data.origin.0 as f32, data.origin.1 as f32);
+                Some(Box::new(SetVector::edit(
+                    id,
+                    "Transform shape",
+                    data,
+                    img,
+                    t,
+                )))
+            }
+            Err(e) => {
+                self.message = Some(format!("Cannot transform the shape: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Whether a new transform of group `id` is handed down to its children instead of being
+    /// kept on the group. A group's transform only reaches the canvas through its children's
+    /// effective transforms, so handing it down changes nothing on the page, but it lets every
+    /// shape inside bake the change into its paths and stay sharp (a scaled group would
+    /// otherwise enlarge its shapes' pixels). Not for a group with a mask (the mask follows the
+    /// group's transform), a symbol instance (its children are replaced by the master's at the
+    /// next update) or a symbol master (its children are copied into the instances).
+    fn group_pushes_down(&self, id: LayerId) -> bool {
+        self.doc
+            .layer(id)
+            .is_some_and(|l| l.kind == LayerKind::Group)
+            && self.doc.mask(id).is_none()
+            && self.doc.instance_symbol(id).is_none()
+            && !self.doc.symbols().iter().any(|s| s.master == id)
+            && !self.anim_subtree_has_transform(id)
+    }
+
+    /// Gives group `id` the transform `now` by handing it down (see `group_pushes_down`): the
+    /// group's own transform becomes the identity and every child gets `child.then(now)`;
+    /// shapes bake it into their paths, groups hand it further down, other layers keep it as
+    /// their transform. The group's ancestors must not be transformed.
+    fn push_group_transform(
+        &mut self,
+        id: LayerId,
+        now: Transform,
+        out: &mut Vec<Box<dyn nvp_core::Command>>,
+    ) {
+        let Some(group) = self.doc.layer(id).cloned() else {
+            return;
+        };
+        if !group.transform.is_identity() {
+            out.push(Box::new(nvp_core::SetTransform::new(
+                id,
+                Transform::IDENTITY,
+            )));
+        }
+        for child in group.children {
+            let Some(layer) = self.doc.layer(child) else {
+                continue;
+            };
+            if matches!(
+                layer.kind,
+                LayerKind::Adjustment | LayerKind::LiveFilter | LayerKind::Fill
+            ) {
+                // Never transformed: they act on what is below them, on the canvas.
+                continue;
+            }
+            let next = layer.transform.then(now);
+            if self.group_pushes_down(child) {
+                self.push_group_transform(child, next, out);
+            } else if self.doc.vector(child).is_some() && self.doc.mask(child).is_none() {
+                match self.bake_shape_command(child, next) {
+                    Some(cmd) => out.push(cmd),
+                    None => out.push(Box::new(nvp_core::SetTransform::new(child, next))),
+                }
+            } else if let Some(cmd) = self.sharper_smart_command(child, next) {
+                out.push(cmd);
+            } else {
+                out.push(Box::new(nvp_core::SetTransform::new(child, next)));
+            }
+        }
+    }
+
+    /// For a smart object whose contents are an embedded document of shapes: when the new
+    /// transform `now` (mapping straight to the canvas) would show the contents enlarged, the
+    /// contents are drawn again at that size and the layer is scaled down by the same amount,
+    /// so the smart object looks the same, only sharp. `None` for anything else.
+    fn sharper_smart_command(
+        &self,
+        id: LayerId,
+        now: Transform,
+    ) -> Option<Box<dyn nvp_core::Command>> {
+        let obj = self.doc.smart(id)?;
+        let nvp_core::SmartSource::Document(inner) = obj.source() else {
+            return None;
+        };
+        let (sx, sy) = now.scale();
+        let (w, h) = inner.canvas_size();
+        let side = nvp_core::MAX_SMART_SIDE as f32;
+        let r = sx
+            .abs()
+            .max(sy.abs())
+            .min(side / w.max(1) as f32)
+            .min(side / h.max(1) as f32);
+        if !r.is_finite() || r <= 1.01 {
+            return None;
+        }
+        let scaled = scale_vector_document(inner, r)?;
+        let name = obj.name.clone();
+        let made = nvp_raster::smart_object(name, scaled).ok()?;
+        let t = Transform::scale_about(1.0 / r, 1.0 / r, (0.0, 0.0)).then(now);
+        Some(Box::new(nvp_core::Batch::new(
+            "Transform smart object",
+            vec![
+                Box::new(nvp_core::SetSmart::new(id, made)),
+                Box::new(nvp_core::SetTransform::new(id, t)),
+            ],
+        )))
     }
 
     // ----- live editing -----
@@ -2876,7 +3061,7 @@ pub fn pencil_pressure_outline(
     pressure: &[f32],
     tolerance: f32,
     size: f32,
-    curve: f32,
+    curve: &crate::pencurve::PressureCurve,
 ) -> Vec<nvp_core::Node> {
     let n = points.len().min(pressure.len());
     if n < 2 {
@@ -2907,8 +3092,10 @@ pub fn pencil_pressure_outline(
     let (centre, half): (Vec<_>, Vec<_>) = line
         .iter()
         .map(|&(p, f)| {
-            let pr = pressure_at(f).clamp(0.0, 1.0).powf(curve.clamp(0.3, 3.0));
-            (p, size / 2.0 * (0.1 + 0.9 * pr))
+            (
+                p,
+                size / 2.0 * crate::pencurve::size_share(curve, pressure_at(f)),
+            )
         })
         .unzip();
     let outline = sv::variable_width_outline(&centre, &half);
@@ -3035,8 +3222,9 @@ pub fn pencil_input(response: &egui::Response, ui: &egui::Ui, app: &mut Ui, xf: 
         && app.settings.pen_size
         && pressure.iter().any(|p| (*p - 1.0).abs() > 0.02);
     if varied {
-        let (size, curve) = (app.vector_style.width, app.settings.pen_curve);
-        let nodes = pencil_pressure_outline(&points, &pressure, tolerance, size, curve);
+        let size = app.vector_style.width;
+        let curve = app.settings.pen_size_curve.clone();
+        let nodes = pencil_pressure_outline(&points, &pressure, tolerance, size, &curve);
         if nodes.len() >= 3 {
             // Filled with the line's colour, no outline.
             let mut style = app.vector_style.clone();

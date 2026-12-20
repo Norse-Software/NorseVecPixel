@@ -108,6 +108,9 @@ pub fn extension(format: ExportFormat) -> &'static str {
         ExportFormat::Tiff => "tif",
         ExportFormat::Hdr => "hdr",
         ExportFormat::Exr => "exr",
+        ExportFormat::Gif => "gif",
+        ExportFormat::Avif => "avif",
+        ExportFormat::Jxl => "jxl",
     }
 }
 
@@ -327,6 +330,68 @@ pub fn estimate(
     }))
 }
 
+/// The result of a byte-limit search over one setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// The best setting tried: the largest value whose file is at most the limit, or the
+    /// lowest value when none fits.
+    pub value: u16,
+    pub estimate: Estimate,
+    /// False when even the lowest value is over the limit.
+    pub fits: bool,
+}
+
+/// The generic byte-limit search: finds the largest `value` in `lowest..=start` for which
+/// `probe(value)` (an estimate or a real file size) is at most `limit` bytes. The size is
+/// assumed to grow with the value (JPEG quality, palette colours); the search is a binary one
+/// and asks at most `2 + log2(start - lowest)` times. `probe` answers `None` when the work was
+/// stopped, then so does this.
+pub fn fit_under(
+    limit: u64,
+    lowest: u16,
+    start: u16,
+    probe: &mut dyn FnMut(u16) -> Option<Result<Estimate, String>>,
+) -> Option<Result<Found, String>> {
+    let lowest = lowest.min(start);
+    let top = match probe(start)? {
+        Ok(e) => e,
+        Err(e) => return Some(Err(e)),
+    };
+    if top.bytes <= limit {
+        return Some(Ok(Found {
+            value: start,
+            estimate: top,
+            fits: true,
+        }));
+    }
+    let low = match probe(lowest)? {
+        Ok(e) => e,
+        Err(e) => return Some(Err(e)),
+    };
+    if low.bytes > limit || lowest == start {
+        return Some(Ok(Found {
+            value: lowest,
+            estimate: low,
+            fits: false,
+        }));
+    }
+    // `lo` fits, `hi` does not.
+    let (mut lo, mut lo_est, mut hi) = (lowest, low, start);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        match probe(mid)? {
+            Ok(e) if e.bytes <= limit => (lo, lo_est) = (mid, e),
+            Ok(_) => hi = mid,
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    Some(Ok(Found {
+        value: lo,
+        estimate: lo_est,
+        fits: true,
+    }))
+}
+
 /// Searches the highest JPEG quality (at most `start`, at least [`FIT_LOWEST_QUALITY`]) whose file
 /// is at most `limit` bytes. Each step is an ordinary estimate.
 pub fn fit_quality(
@@ -336,49 +401,48 @@ pub fn fit_quality(
     scratch: &Path,
     stop: &dyn Fn() -> bool,
 ) -> Option<Result<Fit, String>> {
-    let at = |q: u8| -> Option<Result<Estimate, String>> {
+    let start = start.clamp(FIT_LOWEST_QUALITY, 100);
+    let mut probe = |q: u16| {
         let mut r = req.clone();
-        r.options.jpeg_quality = q;
+        r.options.jpeg_quality = q as u8;
         estimate(&r, scratch, stop)
     };
-    let start = start.clamp(FIT_LOWEST_QUALITY, 100);
-    let top = match at(start)? {
-        Ok(e) => e,
-        Err(e) => return Some(Err(e)),
-    };
-    if top.bytes <= limit {
-        return Some(Ok(Fit {
-            quality: start,
-            estimate: top,
-            fits: true,
-        }));
-    }
-    let low = match at(FIT_LOWEST_QUALITY)? {
-        Ok(e) => e,
-        Err(e) => return Some(Err(e)),
-    };
-    if low.bytes > limit {
-        return Some(Ok(Fit {
-            quality: FIT_LOWEST_QUALITY,
-            estimate: low,
-            fits: false,
-        }));
-    }
-    // `lo` fits, `hi` does not.
-    let (mut lo, mut lo_est, mut hi) = (FIT_LOWEST_QUALITY, low, start);
-    while hi - lo > 1 {
-        let mid = lo + (hi - lo) / 2;
-        match at(mid)? {
-            Ok(e) if e.bytes <= limit => (lo, lo_est) = (mid, e),
-            Ok(_) => hi = mid,
-            Err(e) => return Some(Err(e)),
-        }
-    }
-    Some(Ok(Fit {
-        quality: lo,
-        estimate: lo_est,
-        fits: true,
+    let found = fit_under(
+        limit,
+        u16::from(FIT_LOWEST_QUALITY),
+        u16::from(start),
+        &mut probe,
+    )?;
+    Some(found.map(|f| Fit {
+        quality: f.value as u8,
+        estimate: f.estimate,
+        fits: f.fits,
     }))
+}
+
+/// The lowest palette size the colour search goes down to.
+pub const FIT_LOWEST_COLOURS: u16 = 8;
+
+/// Searches the most colours (at most `start`, at least [`FIT_LOWEST_COLOURS`]) for which an
+/// indexed PNG of the request is at most `limit` bytes. The request's format must be PNG.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn fit_colours(
+    req: &Request,
+    limit: u64,
+    start: u16,
+    scratch: &Path,
+    stop: &dyn Fn() -> bool,
+) -> Option<Result<Found, String>> {
+    let start = start.clamp(FIT_LOWEST_COLOURS, 256);
+    let mut probe = |n: u16| {
+        let mut r = req.clone();
+        r.options.indexed = Some(nvp_io::IndexedExport {
+            colours: usize::from(n),
+            ..Default::default()
+        });
+        estimate(&r, scratch, stop)
+    };
+    fit_under(limit, FIT_LOWEST_COLOURS, start, &mut probe)
 }
 
 /// A job for the worker.
@@ -414,6 +478,8 @@ impl Worker {
         let spawned = std::thread::Builder::new()
             .name("export-estimate".into())
             .spawn(move || {
+                // An estimate nobody waits for: give way to the window and the export itself.
+                let _ = nvp_raster::lower_thread_priority();
                 let Ok(scratch) = nvp_guard::child::Scratch::new("norsevecpixel-estimate") else {
                     return;
                 };
@@ -793,6 +859,63 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((hard.quality, hard.fits), (FIT_LOWEST_QUALITY, false));
+    }
+
+    fn fake(bytes: u64) -> Option<Result<Estimate, String>> {
+        Some(Ok(Estimate {
+            bytes,
+            method: Method::Exact,
+            encoded_pixels: 1,
+        }))
+    }
+
+    #[test]
+    fn the_generic_search_finds_the_largest_value_that_fits_in_few_probes() {
+        for limit in [0u64, 99, 100, 2500, 9999, 10_000, 99_999] {
+            let mut asked = 0;
+            let mut probe = |v: u16| {
+                asked += 1;
+                fake(u64::from(v) * 100)
+            };
+            let f = fit_under(limit, 8, 100, &mut probe).unwrap().unwrap();
+            let want = (limit / 100).clamp(8, 100) as u16;
+            assert_eq!(f.value, want, "limit {limit}");
+            assert_eq!(f.fits, limit >= 800, "limit {limit}");
+            assert!(asked <= 10, "{asked} probes for limit {limit}");
+        }
+        // Stopped work answers nothing; a failing encoder is an error; a one-value range works.
+        assert!(fit_under(5, 1, 9, &mut |_| None).is_none());
+        assert!(
+            fit_under(5, 1, 9, &mut |_| Some(Err("no".into())))
+                .unwrap()
+                .is_err()
+        );
+        let one = fit_under(5, 9, 3, &mut |v| fake(u64::from(v)))
+            .unwrap()
+            .unwrap();
+        assert_eq!((one.value, one.fits), (3, true));
+    }
+
+    #[test]
+    fn the_colour_search_shrinks_an_indexed_png_under_the_limit() {
+        let s = scratch();
+        let src = source(256, 256, 0.3);
+        let r = req(&src, ExportFormat::Png, (256, 256), 92);
+        let mut full = r.clone();
+        full.options.indexed = Some(nvp_io::IndexedExport::default());
+        let big = estimate(&full, s.path(), &|| false).unwrap().unwrap().bytes;
+        let limit = big * 7 / 10;
+        let f = fit_colours(&r, limit, 256, s.path(), &|| false)
+            .unwrap()
+            .unwrap();
+        assert!(
+            f.fits && f.estimate.bytes <= limit && f.value < 256,
+            "{f:?}"
+        );
+        let hard = fit_colours(&r, 50, 256, s.path(), &|| false)
+            .unwrap()
+            .unwrap();
+        assert_eq!((hard.value, hard.fits), (FIT_LOWEST_COLOURS, false));
     }
 
     #[test]

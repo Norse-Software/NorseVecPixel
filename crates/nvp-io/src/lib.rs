@@ -4,20 +4,37 @@
 use std::fmt;
 use std::path::Path;
 
+pub mod animation;
+pub mod animstream;
+pub mod audio;
 pub mod brushes;
+pub mod crunch;
 pub mod cube;
+mod datajson;
+pub mod datasource;
 pub mod indexed;
+pub mod jxl;
 pub use indexed::{IndexedExport, read_palette, write_indexed_png, write_palette};
+pub mod animtemplate;
+pub mod dxf_import;
 pub mod kra;
+pub mod lottie;
+mod lzf;
 pub mod macrofile;
+pub mod memetemplate;
 pub mod nvp;
 pub mod openraster;
+pub mod package;
+pub mod pdf_import;
+pub mod ps_import;
 pub mod psd;
 pub mod svg;
 mod svg_prescan;
 mod svg_raster;
 pub mod svg_shapes;
 mod tiff_meta;
+mod tilebuf;
+pub mod xcf;
 mod xmldepth;
 
 /// An 8-bit image: RGBA, straight alpha, sRGB-encoded colour. Same layout as a pixel layer.
@@ -202,8 +219,23 @@ pub fn thumbnail(path: &Path, max_side: u32) -> Result<Thumbnail, IoError> {
             original: (w.round() as u32, h.round() as u32),
         });
     }
-    if ext == "ora" || ext == "kra" {
-        // The merged picture inside the archive.
+    if matches!(ext.as_str(), "pdf" | "ai" | "eps" | "ps" | "epsf" | "dxf") {
+        // The first page, read like the import and drawn small.
+        if std::fs::metadata(path)?.len() > THUMB_MAX_FILE {
+            return Err(IoError::Corrupt(
+                "the file is too large for a preview".into(),
+            ));
+        }
+        return pdf_import::thumbnail(path, max_side);
+    }
+    if ext == "ora" || ext == "kra" || ext == "xcf" {
+        // The merged picture inside the archive (an XCF file has none: its layers are drawn, so
+        // only a moderate file is read for a preview).
+        if ext == "xcf" && std::fs::metadata(path)?.len() > (64 << 20) {
+            return Err(IoError::Corrupt(
+                "the file is too large for a preview".into(),
+            ));
+        }
         if std::fs::metadata(path)?.len() > THUMB_MAX_FILE {
             return Err(IoError::Corrupt(
                 "the file is too large for a preview".into(),
@@ -211,6 +243,9 @@ pub fn thumbnail(path: &Path, max_side: u32) -> Result<Thumbnail, IoError> {
         }
         let full = if ext == "ora" {
             openraster::read_flat(path, false)?
+        } else if ext == "xcf" {
+            // No merged copy in the file: the layers are drawn.
+            xcf::read_flat(path)?
         } else {
             kra::read_flat(path, false)?
         };
@@ -223,9 +258,25 @@ pub fn thumbnail(path: &Path, max_side: u32) -> Result<Thumbnail, IoError> {
             original,
         });
     }
+    if ext == "jxl" {
+        if std::fs::metadata(path)?.len() > THUMB_MAX_FILE {
+            return Err(IoError::Corrupt(
+                "the file is too large for a preview".into(),
+            ));
+        }
+        let full = jxl::read(path)?;
+        let original = (full.width, full.height);
+        let (small, _) = full.fit_within(max_side);
+        return Ok(Thumbnail {
+            width: small.width,
+            height: small.height,
+            rgba: small.data,
+            original,
+        });
+    }
     if !matches!(
         ext.as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff"
+        "png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff" | "gif"
     ) {
         return Err(IoError::Corrupt("not a picture file".into()));
     }
@@ -264,6 +315,14 @@ pub fn thumbnail(path: &Path, max_side: u32) -> Result<Thumbnail, IoError> {
 /// returned. Pictures over `max_pixels` are refused before they are decoded.
 pub fn decode_image_bytes(bytes: &[u8], max_pixels: u64) -> Result<Rgba8Image, IoError> {
     use image::ImageDecoder;
+    if jxl::is_jxl(bytes) {
+        let img = jxl::read_bytes(bytes)?;
+        if u64::from(img.width) * u64::from(img.height) > max_pixels {
+            return Err(IoError::Corrupt("the picture is too big".into()));
+        }
+        return Ok(img);
+    }
+    refuse_avif(bytes)?;
     let decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()?
         .into_decoder()?;
@@ -300,6 +359,9 @@ pub fn encode_png(img: &Rgba8Image) -> Result<Vec<u8>, IoError> {
 /// like in `read_image`). `Ok(None)` when the file is not 16-bit (use `read_image`).
 pub fn read_image16(path: &Path) -> Result<Option<Rgba16Image>, IoError> {
     use image::ImageDecoder;
+    if jxl::is_jxl_file(path) {
+        return jxl::read16(path);
+    }
     let mut decoder = image::ImageReader::open(path)?
         .with_guessed_format()?
         .into_decoder()?;
@@ -448,6 +510,18 @@ fn read_tiff_f32(path: &Path) -> Result<Option<Rgba32Image>, IoError> {
 const MAX_PIXELS: u64 = 100_000_000;
 
 /// Refuses a picture larger than `MAX_PIXELS` from its header, before anything is decoded.
+/// AVIF pictures are written but not read: the only mature AV1 decoders are C libraries (dav1d,
+/// libaom) or need foreign-function calls, which this program does not build in. A clear message
+/// instead of the decoder library's "format not supported".
+fn refuse_avif(head: &[u8]) -> Result<(), IoError> {
+    if head.len() >= 12 && &head[4..8] == b"ftyp" && matches!(&head[8..12], b"avif" | b"avis") {
+        return Err(IoError::Corrupt(
+            "AVIF pictures cannot be opened (this program only writes them); convert the file to PNG or WebP first".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn check_size((w, h): (u32, u32)) -> Result<(), IoError> {
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
         return Err(IoError::Corrupt("the picture is too big".into()));
@@ -661,6 +735,15 @@ pub fn write_hdr(path: &Path, width: u32, height: u32, pixels: &[[f32; 4]]) -> R
 
 pub fn read_image(path: &Path) -> Result<Rgba8Image, IoError> {
     use image::ImageDecoder;
+    if jxl::is_jxl_file(path) {
+        return jxl::read(path);
+    }
+    {
+        use std::io::Read;
+        let mut head = [0u8; 16];
+        let n = std::fs::File::open(path)?.read(&mut head)?;
+        refuse_avif(&head[..n])?;
+    }
     let mut decoder = image::ImageReader::open(path)?
         .with_guessed_format()?
         .into_decoder()?;
@@ -729,6 +812,13 @@ pub enum ExportFormat {
     Hdr,
     /// OpenEXR: 32-bit floating point with alpha.
     Exr,
+    /// GIF: 256 colours, one-bit transparency. A still picture, or an animation from the layers
+    /// (`ExportOptions::animation`).
+    Gif,
+    /// AVIF (AV1 still picture), lossy with the JPEG quality, alpha kept. Written only.
+    Avif,
+    /// JPEG XL, lossless, 8 or 16 bits per channel.
+    Jxl,
 }
 
 impl ExportFormat {
@@ -741,10 +831,17 @@ impl ExportFormat {
             "tif" | "tiff" => Some(ExportFormat::Tiff),
             "hdr" => Some(ExportFormat::Hdr),
             "exr" => Some(ExportFormat::Exr),
+            "gif" => Some(ExportFormat::Gif),
+            "avif" => Some(ExportFormat::Avif),
+            "jxl" => Some(ExportFormat::Jxl),
             _ => None,
         }
     }
 }
+
+/// Encoder speed for AVIF (1 slowest .. 10 fastest). The AV1 encoder is built without its
+/// assembly code (no extra build tools), so a middle speed keeps exports quick.
+pub const AVIF_SPEED: u8 = 7;
 
 /// JPEG quality used for export unless told otherwise (1..=100).
 pub const JPEG_QUALITY: u8 = 92;
@@ -786,6 +883,14 @@ pub struct ExportOptions {
     /// puts the picture on white. `Linear` mixes in linear light (as before), `Srgb` mixes the
     /// encoded values like the canvas of an sRGB-blended document does.
     pub blend: nvp_core::BlendSpace,
+    /// Write the visible top-level layers as the frames of an animation (`.gif`, or `.png` as
+    /// APNG) instead of the flattened picture. Done by `animation::export`, which needs the
+    /// document; `write_image_linear_with` refuses it.
+    pub animation: Option<animation::AnimExport>,
+    /// The output transform of a scene-referred (float) document: display-referred formats
+    /// (everything but EXR, HDR and float TIFF) are written through it (`SceneView::encode`,
+    /// file values: PQ gives the HDR10 signal). `None` = the sRGB curve as before.
+    pub display: Option<nvp_core::SceneView>,
 }
 
 /// An ICC profile chosen by the user, with its description.
@@ -821,6 +926,8 @@ impl Default for ExportOptions {
             output: Output::Rgb,
             indexed: None,
             blend: nvp_core::BlendSpace::Linear,
+            animation: None,
+            display: None,
         }
     }
 }
@@ -852,7 +959,9 @@ pub fn write_image_linear_with(
 ) -> Result<(), IoError> {
     use image::{ExtendedColorType, ImageEncoder};
     let format = ExportFormat::from_path(path).ok_or_else(|| {
-        IoError::Corrupt("unknown file type: use .png, .jpg, .webp or .tif".to_string())
+        IoError::Corrupt(
+            "unknown file type: use .png, .jpg, .webp, .tif, .gif, .avif or .jxl".to_string(),
+        )
     })?;
     if pixels.len() != (width as usize) * (height as usize) {
         return Err(IoError::BadSize);
@@ -866,6 +975,65 @@ pub fn write_image_linear_with(
             ExportFormat::Exr => write_exr(path, width, height, pixels),
             _ => write_tiff_f32(path, width, height, pixels),
         };
+    }
+    if options.animation.is_some() {
+        return Err(IoError::Corrupt(
+            "an animation is written from the layers, not from one flattened picture".to_string(),
+        ));
+    }
+    // A scene-referred picture through its output transform: the display values, given to the
+    // encoders below as the linear sRGB light that encodes to exactly those values.
+    let baked: Vec<[f32; 4]>;
+    let pixels: &[[f32; 4]] = match options.display.filter(|v| !v.is_plain()) {
+        Some(view) => {
+            baked = pixels.iter().map(|p| view.bake(*p, false)).collect();
+            &baked
+        }
+        None => pixels,
+    };
+    // GIF, AVIF and JPEG XL are written as plain sRGB (no profile is embedded).
+    let srgb8 = || -> Vec<u8> {
+        pixels
+            .iter()
+            .flat_map(|p| nvp_color::linear_to_rgba8(*p))
+            .collect()
+    };
+    match format {
+        ExportFormat::Gif => {
+            let frame = animation::Frame {
+                rgba: srgb8(),
+                delay_ms: animation::DEFAULT_DELAY_MS,
+            };
+            let bytes =
+                animation::encode_gif(width, height, &[frame], &animation::AnimExport::default())?;
+            std::fs::write(path, bytes)?;
+            return Ok(());
+        }
+        ExportFormat::Avif => {
+            let mut out = Vec::new();
+            image::codecs::avif::AvifEncoder::new_with_speed_quality(
+                &mut out,
+                AVIF_SPEED,
+                options.jpeg_quality.clamp(1, 100),
+            )
+            .write_image(&srgb8(), width, height, ExtendedColorType::Rgba8)?;
+            std::fs::write(path, out)?;
+            return Ok(());
+        }
+        ExportFormat::Jxl => {
+            let bytes = if options.sixteen_bit {
+                let rgba: Vec<u16> = pixels
+                    .iter()
+                    .flat_map(|p| nvp_color::linear_to_rgba16(*p))
+                    .collect();
+                jxl::encode(width, height, None, Some(&rgba))?
+            } else {
+                jxl::encode(width, height, Some(&srgb8()), None)?
+            };
+            std::fs::write(path, bytes)?;
+            return Ok(());
+        }
+        _ => {}
     }
     if let Some(ix) = &options.indexed {
         if format != ExportFormat::Png {
@@ -937,7 +1105,11 @@ pub fn write_image_linear_with(
                 enc.write_image(&rgba, width, height, ExtendedColorType::Rgba8)?;
             }
         }
-        ExportFormat::Hdr | ExportFormat::Exr => {}
+        ExportFormat::Hdr
+        | ExportFormat::Exr
+        | ExportFormat::Gif
+        | ExportFormat::Avif
+        | ExportFormat::Jxl => {}
         ExportFormat::Jpeg => {
             // JPEG has no alpha channel: flatten onto white in the document's blend space,
             // then convert.
