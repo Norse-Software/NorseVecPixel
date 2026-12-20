@@ -33,7 +33,7 @@ jobs:
     steps:
       # TODO pin to SHA: replace the tag with the full 40-character commit SHA of the release
       # (keep the tag as a comment), e.g. actions/checkout@<sha> # v4. Dependabot keeps it current.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
