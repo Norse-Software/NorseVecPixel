@@ -58,7 +58,7 @@ jobs:
           rustup default "$RUST_VERSION"
 
       # TODO pin to SHA: as above, actions/cache@<sha> # v4.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
