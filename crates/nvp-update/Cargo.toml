@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 # Ed25519 signature check of SHA256SUMS (BSD-3-Clause). Verification only: the program never signs.
 ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
-base64 = "0.22"
+base64 = "0.23"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
